@@ -11,6 +11,7 @@
 { pkgs, nasty-engine, nasty-webui, nasty-bcachefs-tools, nasty-tailscale }:
 
 let
+  atomicSmoke = pkgs.writeText "atomic-provisioning-smoke.py" (builtins.readFile ./atomic-provisioning-smoke.py);
   # Self-contained Python script run inside the guest. Putting it in its own
   # file avoids nesting a triple-quoted Python string inside a Nix `''`
   # string, which mangles indentation under the testScript type-checker.
@@ -349,6 +350,13 @@ let
         call(ws, "subvolume.create", 4003, {"filesystem":"smoke-pool", "name":"quota-check", "subvolume_type":"filesystem", "volsize_bytes":67108864})
         quota_sv = call(ws, "subvolume.get", 4004, {"filesystem":"smoke-pool", "name":"quota-check"})
         assert quota_sv["quota_bytes"] == 67108864, f"project quota not applied: {quota_sv!r}"
+
+        # Exercise staged publication on this VM's freshly-created test pool,
+        # never on a live NAS. Give block initialization its existing timeout.
+        ws.settimeout(60)
+        exec(compile(open("${atomicSmoke}").read(), "${atomicSmoke}", "exec"))
+        atomic_provisioning_smoke(ws, call, recv_response, created["name"], created["mount_point"])
+        ws.settimeout(10)
 
         # Disk ownership is reserved even when a VM is stopped. Exercise the
         # RPC safeguards independently of the frontend picker.
