@@ -980,19 +980,7 @@ impl SmbService {
     /// Create a Linux system user and set their Samba password.
     pub async fn create_user(&self, req: CreateSmbUserRequest) -> Result<SmbUser, SmbError> {
         let username = req.username.trim();
-        if username.is_empty() || username.len() > 32 {
-            return Err(SmbError::InvalidName(
-                "username must be 1-32 characters".into(),
-            ));
-        }
-        if !username
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-        {
-            return Err(SmbError::InvalidName(
-                "username must be alphanumeric, hyphens, or underscores".into(),
-            ));
-        }
+        check_identity_name(username, "username")?;
 
         // Check if user already exists
         let check = tokio::process::Command::new("id")
@@ -1038,6 +1026,7 @@ impl SmbService {
 
     /// Delete a Linux system user and remove their Samba password.
     pub async fn delete_user(&self, username: &str) -> Result<(), SmbError> {
+        require_managed(IdentityDb::User, username).await?;
         // Remove Samba password. `try_run` logs failures so a stale
         // pdbedit entry that survives a "delete user" is debuggable.
         nasty_common::cmd::try_run("smbpasswd", &["-x", username]).await;
@@ -1059,6 +1048,7 @@ impl SmbService {
 
     /// Change an SMB user's password.
     pub async fn set_user_password(&self, username: &str, password: &str) -> Result<(), SmbError> {
+        require_managed(IdentityDb::User, username).await?;
         set_smb_password(username, password).await?;
         info!("Changed password for SMB user '{username}'");
         Ok(())
@@ -1080,7 +1070,7 @@ impl SmbService {
             let parts: Vec<&str> = line.splitn(3, ':').collect();
             if parts.len() >= 2
                 && let Ok(uid) = parts[1].parse::<u32>()
-                && uid >= SMB_USER_UID_MIN
+                && MANAGED_ID_RANGE.contains(&uid)
             {
                 users.push(SmbUser {
                     username: parts[0].to_string(),
@@ -1111,19 +1101,7 @@ impl SmbService {
     /// Create a Linux system group for SMB access control.
     pub async fn create_group(&self, name: &str) -> Result<SmbGroup, SmbError> {
         let name = name.trim();
-        if name.is_empty() || name.len() > 32 {
-            return Err(SmbError::InvalidName(
-                "group name must be 1-32 characters".into(),
-            ));
-        }
-        if !name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-        {
-            return Err(SmbError::InvalidName(
-                "group name must be alphanumeric, hyphens, or underscores".into(),
-            ));
-        }
+        check_identity_name(name, "group name")?;
 
         // Check if group already exists
         let check = tokio::process::Command::new("getent")
@@ -1157,6 +1135,7 @@ impl SmbService {
 
     /// Delete a Linux system group.
     pub async fn delete_group(&self, name: &str) -> Result<(), SmbError> {
+        require_managed(IdentityDb::Group, name).await?;
         let output = tokio::process::Command::new("groupdel")
             .arg(name)
             .output()
@@ -1205,6 +1184,8 @@ impl SmbService {
 
     /// Add a user to a group.
     pub async fn add_group_member(&self, group: &str, user: &str) -> Result<(), SmbError> {
+        require_managed(IdentityDb::Group, group).await?;
+        require_managed(IdentityDb::User, user).await?;
         let output = tokio::process::Command::new("usermod")
             .args(["-aG", group, user])
             .output()
@@ -1220,6 +1201,8 @@ impl SmbService {
 
     /// Remove a user from a group.
     pub async fn remove_group_member(&self, group: &str, user: &str) -> Result<(), SmbError> {
+        require_managed(IdentityDb::Group, group).await?;
+        require_managed(IdentityDb::User, user).await?;
         let output = tokio::process::Command::new("gpasswd")
             .args(["-d", user, group])
             .output()
@@ -1232,6 +1215,81 @@ impl SmbService {
         info!("Removed user '{user}' from group '{group}'");
         Ok(())
     }
+}
+
+// ── Managed identity guard ──────────────────────────────────────
+//
+// The SMB identity RPCs run useradd/userdel/usermod/gpasswd/smbpasswd as
+// root. They may only touch accounts and groups NASty created: those in the
+// range the allocators hand out. Anything else (root, admin, wheel, docker,
+// nixbld*) is a host identity and out of reach (GHSA-cqjp-xfmm-647j).
+
+const MANAGED_ID_RANGE: std::ops::Range<u32> = 3000..4000;
+
+/// Name rules for SMB users and groups. A leading `-` would be read as an
+/// option by the account tools.
+fn check_identity_name(name: &str, what: &str) -> Result<(), SmbError> {
+    if name.is_empty() || name.len() > 32 {
+        return Err(SmbError::InvalidName(format!(
+            "{what} must be 1-32 characters"
+        )));
+    }
+    if name.starts_with('-')
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(SmbError::InvalidName(format!(
+            "{what} must be alphanumeric, hyphens, or underscores, and not start with a hyphen"
+        )));
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum IdentityDb {
+    User,
+    Group,
+}
+
+/// The id of `name` from a `getent passwd|group` line, if the line is for
+/// exactly that name (getent also resolves numeric ids).
+fn getent_id(line: &str, name: &str) -> Option<u32> {
+    let mut fields = line.split(':');
+    (fields.next()? == name).then_some(())?;
+    fields.nth(1)?.parse().ok()
+}
+
+fn check_managed_id(db: IdentityDb, name: &str, id: Option<u32>) -> Result<(), SmbError> {
+    let what = match db {
+        IdentityDb::User => "user",
+        IdentityDb::Group => "group",
+    };
+    match id {
+        Some(id) if MANAGED_ID_RANGE.contains(&id) => Ok(()),
+        Some(_) => Err(SmbError::InvalidName(format!(
+            "{what} '{name}' is not an SMB {what} managed by NASty"
+        ))),
+        None => Err(SmbError::InvalidName(format!(
+            "{what} '{name}' does not exist"
+        ))),
+    }
+}
+
+async fn require_managed(db: IdentityDb, name: &str) -> Result<(), SmbError> {
+    check_identity_name(name, "name")?;
+    let database = match db {
+        IdentityDb::User => "passwd",
+        IdentityDb::Group => "group",
+    };
+    let output = tokio::process::Command::new("getent")
+        .args([database, name])
+        .output()
+        .await
+        .map_err(|e| SmbError::ReloadFailed(format!("getent: {e}")))?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let id = stdout.lines().find_map(|line| getent_id(line, name));
+    check_managed_id(db, name, id)
 }
 
 /// Find the next available GID starting from SMB_GROUP_GID_MIN.
@@ -1447,6 +1505,40 @@ mod tests {
         share.guest_ok = false;
         share.valid_users.clear();
         assert!(!share_allows_principal(&share, "alice", &[]));
+    }
+
+    #[test]
+    fn identity_mutations_only_reach_nasty_managed_ids() {
+        // Host identities: root, the admin login, sudo/docker groups, nix builders.
+        for (line, name) in [
+            ("root:x:0:0:root:/root:/bin/sh", "root"),
+            ("admin:x:1000:100::/home/admin:/bin/sh", "admin"),
+            ("wheel:x:1:admin", "wheel"),
+            ("docker:x:131:", "docker"),
+            ("nixbld1:x:30001:30000::/var/empty:/bin/nologin", "nixbld1"),
+        ] {
+            let id = getent_id(line, name);
+            assert!(id.is_some(), "{line}");
+            assert!(
+                check_managed_id(IdentityDb::User, name, id).is_err(),
+                "{name}"
+            );
+        }
+        let id = getent_id("alice:x:3001:3001::/var/empty:/bin/nologin", "alice");
+        assert!(check_managed_id(IdentityDb::User, "alice", id).is_ok());
+        let id = getent_id("family:x:3002:alice,bob", "family");
+        assert!(check_managed_id(IdentityDb::Group, "family", id).is_ok());
+        // `getent passwd 0` answers with root's line: not the name asked for.
+        assert_eq!(getent_id("root:x:0:0:root:/root:/bin/sh", "0"), None);
+        assert!(check_managed_id(IdentityDb::Group, "gone", None).is_err());
+    }
+
+    #[test]
+    fn identity_names_cannot_be_options() {
+        assert!(check_identity_name("alice_2", "name").is_ok());
+        for bad in ["", "-r", "--help", "a b", "a:b", &"x".repeat(33)] {
+            assert!(check_identity_name(bad, "name").is_err(), "{bad}");
+        }
     }
 
     #[test]

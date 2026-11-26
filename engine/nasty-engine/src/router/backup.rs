@@ -21,7 +21,10 @@ fn is_data_source(source: &str) -> bool {
 }
 
 fn profile_requires_admin(profile: &nasty_backup::BackupProfile) -> bool {
+    // A local repository is written by root wherever it points; outside /fs
+    // that is the host's own disk (e.g. filling `/`), so only an admin may.
     profile.sources.iter().any(|source| !is_data_source(source))
+        || matches!(&profile.target, nasty_backup::BackupTarget::Local { path } if !is_data_source(path))
 }
 
 fn backup_read_requires_unscoped(method: &str) -> bool {
@@ -51,7 +54,9 @@ fn profile_access_error(
         return Some("backup management requires an unscoped session");
     }
     if profile_requires_admin(profile) && session.role != Role::Admin {
-        return Some("an admin session is required for system-state backup profiles");
+        return Some(
+            "an admin session is required for backup profiles that read or write outside /fs",
+        );
     }
     None
 }
@@ -267,6 +272,29 @@ mod tests {
         assert!(profile_access_error(&session(Role::Operator, false), &system).is_some());
         assert!(profile_access_error(&session(Role::Admin, false), &system).is_none());
         assert!(profile_access_error(&session(Role::Admin, true), &system).is_some());
+    }
+
+    #[test]
+    fn local_targets_outside_fs_require_an_admin() {
+        let operator = session(Role::Operator, false);
+        for path in [
+            "/",
+            "/etc",
+            "/root/repo",
+            "/fs",
+            "/fs/../var/lib",
+            "relative",
+        ] {
+            let mut p = profile(&["/fs/tank/appdata"]);
+            p.target = nasty_backup::BackupTarget::Local { path: path.into() };
+            assert!(profile_access_error(&operator, &p).is_some(), "{path}");
+            assert!(
+                profile_access_error(&session(Role::Admin, false), &p).is_none(),
+                "{path}"
+            );
+        }
+        // The default fixture targets /fs/tank/backups.
+        assert!(profile_access_error(&operator, &profile(&["/fs/tank/appdata"])).is_none());
     }
 
     #[test]
