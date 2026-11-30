@@ -759,11 +759,26 @@ pub async fn disk_health(cache: &mut DiskPollCache) -> Vec<DiskHealth> {
         }
         results.push(build_disk_health_unreachable(disk));
     }
+    drop_tunneled_duplicates(&mut results);
     cache.last = results
         .iter()
         .map(|d| ((d.device.clone(), d.transport.clone()), d.clone()))
         .collect();
     results
+}
+
+/// A RAID controller in JBOD mode exposes each drive as a plain block
+/// device, and `--scan-open` also finds it again through the controller
+/// (`/dev/bus/0 -d sat+megaraid,N`), so every drive was listed twice
+/// (#1090). Keep the block device, which pools and topology use, and drop
+/// the tunneled copy with the same serial.
+fn drop_tunneled_duplicates(results: &mut Vec<DiskHealth>) {
+    let direct: std::collections::HashSet<String> = results
+        .iter()
+        .filter(|d| d.transport.is_none() && !d.serial.trim().is_empty())
+        .map(|d| d.serial.trim().to_string())
+        .collect();
+    results.retain(|d| d.transport.is_none() || !direct.contains(d.serial.trim()));
 }
 
 /// `smartctl --scan-open` names NVMe drives by controller (`/dev/nvme2`),
@@ -1592,6 +1607,44 @@ fn parse_pcie_link(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jbod_drives_seen_through_the_controller_are_listed_once() {
+        let row = |device: &str, transport: Option<&str>, serial: &str| {
+            let mut d = build_disk_health_unreachable(&LsblkDisk {
+                device: device.into(),
+                size_bytes: 0,
+                model: String::new(),
+                serial: serial.into(),
+            });
+            d.transport = transport.map(Into::into);
+            d.serial = serial.into();
+            d
+        };
+        let mut results = vec![
+            row("/dev/sda", None, "WD-WCC4E2CDENVR"),
+            row("/dev/bus/0", Some("sat+megaraid,6"), "WD-WCC4E2CDENVR"),
+            // Behind the controller only (RAID volume member): kept.
+            row("/dev/bus/0", Some("sat+megaraid,1"), "WD-WCC7K7TSA47F"),
+            // Unknown serials never match each other.
+            row("/dev/sdb", None, ""),
+            row("/dev/bus/0", Some("megaraid,2"), ""),
+        ];
+        drop_tunneled_duplicates(&mut results);
+        let kept: Vec<_> = results
+            .iter()
+            .map(|d| (d.device.as_str(), d.transport.as_deref()))
+            .collect();
+        assert_eq!(
+            kept,
+            [
+                ("/dev/sda", None),
+                ("/dev/bus/0", Some("sat+megaraid,1")),
+                ("/dev/sdb", None),
+                ("/dev/bus/0", Some("megaraid,2")),
+            ]
+        );
+    }
 
     #[test]
     fn nvme_controller_maps_to_namespace_by_serial() {
