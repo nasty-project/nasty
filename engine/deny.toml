@@ -87,30 +87,6 @@ ignore = [
     # (ramosbugs/openidconnect-rs#244).
     "RUSTSEC-2026-0387",
 
-    # RUSTSEC-2026-0391 — `zstd` < 0.14.3: abandoned stream data leaks
-    #   into the next stream on a context reused via `with_context`.
-    # RUSTSEC-2026-0398 — `zstd-safe` < 8.2.0: `Seekable::decompress`
-    #   sets a Vec length past capacity (`seekable` feature only).
-    # RUSTSEC-2026-0403 — `zstd-safe` < 8.2.0: uninitialized memory via
-    #   `zstd::stream::write::Decoder` on a corrupt legacy frame.
-    #
-    # Reach in our codebase:
-    #   rustic_core 0.13.0 → zstd 0.13.3 → zstd-safe 7.3.0 (fixes are in
-    #   the semver-incompatible zstd 0.14 / zstd-safe 8 lines).
-    #
-    # Exposure model: rustic_core only calls `encode_all`, `decode_all`
-    # and `copy_encode`, each with a fresh context; it never uses
-    # `with_context`, the `seekable` feature is off, and `decode_all` is
-    # named unaffected by 0403. The engine doesn't use zstd directly.
-    #
-    # Remove these entries when rustic_core releases on zstd >= 0.14.3.
-    "RUSTSEC-2026-0391",
-    "RUSTSEC-2026-0398",
-    "RUSTSEC-2026-0403",
-
-    # RUSTSEC-2025-0052 — `async-std` is discontinued.
-    # RUSTSEC-2026-0441 — `pin-utils`, an `async-std` dependency, is
-    # unmaintained.
     # RUSTSEC-2026-0271 — `suppaftp` permits CRLF command injection in
     # FTP control-channel arguments before 10.0.2.
     #
@@ -124,17 +100,29 @@ ignore = [
     # rustic_backend 0.7.x hardcodes `services-ftp` into its own opendal
     # feature set (not behind a feature flag we can disable — verified
     # against rustic_backend 0.7.0's Cargo.toml). No FTP control channel
-    # can therefore be constructed from NASty input, so none of these
-    # findings is reachable at runtime. cargo-deny sees only the dependency graph.
+    # can therefore be constructed from NASty input, so the finding is
+    # not reachable at runtime. cargo-deny sees only the dependency graph.
     #
     # No compatible patched release exists: opendal-service-ftp 0.58.2
     # requires suppaftp ^8.0.3, while the injection fix is in 10.0.2.
-    # OpenDAL main has upgraded, so remove these exceptions once that is
+    # OpenDAL main has upgraded, so remove this exception once that is
     # released and adopted by rustic_backend, or when rustic_backend
     # exposes per-service opendal features. History: issue #386.
-    "RUSTSEC-2025-0052",
     "RUSTSEC-2026-0271",
-    "RUSTSEC-2026-0441",
+
+    # RUSTSEC-2026-0620 — `curve25519-dalek` AVX-512 backend can compute
+    # wrong scalar multiplications on attacker-chosen points.
+    #
+    # Reach in our codebase:
+    #   openidconnect 4.0.1 → ed25519-dalek 2.2.0 → curve25519-dalek 4.1.3
+    #
+    # Exposure model: on 4.x the AVX-512 backend is only compiled in on a
+    # nightly toolchain; the engine builds with nixpkgs' stable rustc, so
+    # the affected code is not in the binary. Even where it is, the worst
+    # case for ed25519 verification is a valid EdDSA ID token rejected.
+    #
+    # Remove this entry when ed25519-dalek allows curve25519-dalek 5.
+    "RUSTSEC-2026-0620",
 
     # RUSTSEC-2026-0543 — `chrono` is unmaintained. An unmaintained
     # notice, not a vulnerability; no patched or successor release exists.
