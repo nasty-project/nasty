@@ -427,6 +427,7 @@ fn reconcile_instances(
                     && instance.alert.source == alert.source
                     && (alert.metric != AlertMetric::BackupFailure
                         || instance.alert.message == alert.message)
+                    && !smart_counter_grew_since_ack(instance, &alert)
             })
             .map(|position| remaining.remove(position))
             .unwrap_or_else(|| AlertInstanceState {
@@ -450,6 +451,15 @@ fn reconcile_instances(
     }
 
     (instances, occurrences)
+}
+
+/// SMART error counters never fall back to zero, so an acknowledged
+/// attribute alert would otherwise stay silent for the drive's life. Growth
+/// is new damage: start a fresh, unacknowledged occurrence (#1094).
+fn smart_counter_grew_since_ack(instance: &AlertInstanceState, alert: &ActiveAlert) -> bool {
+    alert.metric == AlertMetric::SmartAttribute
+        && instance.acknowledged_at.is_some()
+        && alert.current_value > instance.alert.current_value
 }
 
 fn same_instance_lifecycle(left: &[AlertInstanceState], right: &[AlertInstanceState]) -> bool {
@@ -1681,7 +1691,13 @@ mod tests {
 
     #[test]
     fn acknowledgement_survives_value_changes_and_resets_after_resolution() {
-        let (mut instances, first) = reconcile_instances(&[], vec![test_alert(1.0)], |_| true);
+        let cpu = |value| ActiveAlert {
+            rule_id: "cpu-high".into(),
+            metric: AlertMetric::CpuLoadPercent,
+            source: "system".into(),
+            ..test_alert(value)
+        };
+        let (mut instances, first) = reconcile_instances(&[], vec![cpu(1.0)], |_| true);
         let first_id = first[0].instance_id.clone();
         mark_acknowledged(
             &mut instances,
@@ -1691,8 +1707,7 @@ mod tests {
         )
         .unwrap();
 
-        let (instances, continuing) =
-            reconcile_instances(&instances, vec![test_alert(2.0)], |_| true);
+        let (instances, continuing) = reconcile_instances(&instances, vec![cpu(2.0)], |_| true);
         assert_eq!(continuing[0].instance_id, first_id);
         assert!(continuing[0].acknowledged);
         assert_eq!(continuing[0].acknowledged_by.as_deref(), Some("operator"));
@@ -1702,9 +1717,31 @@ mod tests {
         assert!(instances.is_empty());
         assert!(resolved.is_empty());
 
-        let (_, recurrence) = reconcile_instances(&instances, vec![test_alert(3.0)], |_| true);
+        let (_, recurrence) = reconcile_instances(&instances, vec![cpu(3.0)], |_| true);
         assert_ne!(recurrence[0].instance_id, first_id);
         assert!(!recurrence[0].acknowledged);
+    }
+
+    #[test]
+    fn acknowledged_smart_counter_alerts_again_when_it_grows() {
+        let (mut instances, first) = reconcile_instances(&[], vec![test_alert(8.0)], |_| true);
+        let first_id = first[0].instance_id.clone();
+        mark_acknowledged(&mut instances, &first_id, "operator", "now").unwrap();
+
+        // Unchanged: stays acknowledged.
+        let (instances, same) = reconcile_instances(&instances, vec![test_alert(8.0)], |_| true);
+        assert_eq!(same[0].instance_id, first_id);
+        assert!(same[0].acknowledged);
+
+        // Grown: a new occurrence that needs acknowledging again.
+        let (instances, grown) = reconcile_instances(&instances, vec![test_alert(9.0)], |_| true);
+        assert_ne!(grown[0].instance_id, first_id);
+        assert!(!grown[0].acknowledged);
+        assert_eq!(instances.len(), 1);
+
+        // While unacknowledged, growth keeps the same occurrence.
+        let (_, still) = reconcile_instances(&instances, vec![test_alert(12.0)], |_| true);
+        assert_eq!(still[0].instance_id, grown[0].instance_id);
     }
 
     #[test]
@@ -1794,7 +1831,7 @@ mod tests {
         let loaded: AlertState =
             serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
         let (_, visible) =
-            reconcile_instances(&loaded.active_instances, vec![test_alert(2.0)], |_| true);
+            reconcile_instances(&loaded.active_instances, vec![test_alert(1.0)], |_| true);
 
         assert!(visible[0].acknowledged);
         assert_eq!(visible[0].acknowledged_by.as_deref(), Some("alice"));
