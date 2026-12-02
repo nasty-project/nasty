@@ -139,7 +139,7 @@
 	async function acknowledgeAlert(alert: ActiveAlert) {
 		if (!await confirm(
 			'Acknowledge this alert?',
-			'This occurrence will be hidden until its condition clears. A later recurrence will alert again.',
+			'This occurrence will be hidden until its condition clears. A later recurrence, or a SMART error count that grows, will alert again.',
 			{ confirmLabel: 'Acknowledge' }
 		)) return;
 
