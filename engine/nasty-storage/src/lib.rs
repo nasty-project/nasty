@@ -8,6 +8,7 @@ pub mod disk_type;
 pub mod external;
 pub mod filesystem;
 pub mod io_scheduler;
+mod provisioning;
 pub mod scrub_scheduler;
 pub mod subvolume;
 
