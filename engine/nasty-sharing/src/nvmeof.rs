@@ -69,6 +69,86 @@ pub struct Namespace {
     /// Prevents startup from trusting a stale legacy loop path.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub backing_volume_unresolved: bool,
+    /// Namespace UUID (`device_uuid`). nvmet otherwise gives every namespace a
+    /// random UUID when it is created, so a new one each boot, and
+    /// initiators and multipath identify the disk by it. Derived from
+    /// `backing_volume` when there is one, otherwise generated once; stored
+    /// either way. `None` only in state written before IDs existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uuid: Option<String>,
+    /// Namespace NGUID (`device_nguid`); the same value as `uuid` for new
+    /// namespaces. `None` leaves nvmet's all-zero "not reported" NGUID,
+    /// which is what a namespace adopted from a running system keeps: an
+    /// initiator drops a namespace whose identifiers change under it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nguid: Option<String>,
+}
+
+/// Namespace for UUIDv5 IDs of NASty-managed block volumes.
+fn namespace_id_namespace() -> Uuid {
+    Uuid::new_v5(&Uuid::NAMESPACE_DNS, b"namespace-id.nvmeof.nasty")
+}
+
+/// Stable ID for a managed block volume: the same volume always gets the
+/// same ID, different volumes get different ones.
+fn derive_namespace_id(volume: &BlockVolumeId) -> String {
+    let name = format!("{}/{}", volume.filesystem_uuid, volume.subvolume_id);
+    Uuid::new_v5(&namespace_id_namespace(), name.as_bytes()).to_string()
+}
+
+/// ID for a new namespace. A raw block device has no NASty identity to
+/// derive from, so it gets a random ID that is then stored.
+fn new_namespace_id(backing_volume: Option<&BlockVolumeId>) -> String {
+    match backing_volume {
+        Some(volume) => derive_namespace_id(volume),
+        None => Uuid::new_v4().to_string(),
+    }
+}
+
+fn parse_live_id(value: Option<&str>) -> Option<String> {
+    value
+        .and_then(|id| Uuid::parse_str(id.trim()).ok())
+        .filter(|id| !id.is_nil())
+        .map(|id| id.to_string())
+}
+
+/// Give a namespace from older state its IDs. A namespace that is live in
+/// configfs (an engine restart or upgrade without a reboot) keeps exactly
+/// the UUID and NGUID its initiators already see; otherwise both are
+/// derived or generated. Returns whether it changed.
+fn ensure_namespace_id(
+    namespace: &mut Namespace,
+    live_uuid: Option<&str>,
+    live_nguid: Option<&str>,
+) -> bool {
+    if namespace.uuid.as_deref().is_some_and(|id| !id.is_empty()) {
+        return false;
+    }
+    match parse_live_id(live_uuid) {
+        Some(uuid) => {
+            namespace.uuid = Some(uuid);
+            namespace.nguid = parse_live_id(live_nguid);
+        }
+        None => {
+            let id = new_namespace_id(namespace.backing_volume.as_ref());
+            namespace.uuid = Some(id.clone());
+            namespace.nguid = Some(id);
+        }
+    }
+    true
+}
+
+/// Attribute writes that give a namespace its identity. nvmet only accepts
+/// them while the namespace is disabled, so they go before `enable`.
+fn namespace_id_writes(namespace: &Namespace) -> Vec<(&'static str, &str)> {
+    let mut writes = Vec::new();
+    if let Some(uuid) = namespace.uuid.as_deref() {
+        writes.push(("device_uuid", uuid));
+    }
+    if let Some(nguid) = namespace.nguid.as_deref() {
+        writes.push(("device_nguid", nguid));
+    }
+    writes
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -636,7 +716,22 @@ impl NvmeofService {
         }
         let mut any_changed = false;
         for subsys in &mut subsystems {
-            let (changed, subsystem_safe) = remap_subsystem(subsys, mappings);
+            let (mut changed, subsystem_safe) = remap_subsystem(subsys, mappings);
+            for ns in &mut subsys.namespaces {
+                if ns.uuid.is_none() {
+                    let live_path = format!(
+                        "{NVMET_BASE}/subsystems/{}/namespaces/{}",
+                        subsys.nqn, ns.nsid
+                    );
+                    let uuid = tokio::fs::read_to_string(format!("{live_path}/device_uuid"))
+                        .await
+                        .ok();
+                    let nguid = tokio::fs::read_to_string(format!("{live_path}/device_nguid"))
+                        .await
+                        .ok();
+                    changed |= ensure_namespace_id(ns, uuid.as_deref(), nguid.as_deref());
+                }
+            }
             any_changed |= changed;
             safe_to_restore &= subsystem_safe;
             if changed && let Err(error) = state_dir().save(&subsys.id, subsys).await {
@@ -900,21 +995,28 @@ impl NvmeofService {
 
         // Create namespace in configfs
         let ns_path = format!("{NVMET_BASE}/subsystems/{}/namespaces/{nsid}", subsys.nqn);
-        configfs_mkdir(&ns_path).await?;
-        configfs_write(&format!("{ns_path}/device_path"), &req.device_path).await?;
-        // Direct I/O — vol.img may have nocow set (on non-encrypted filesystems),
-        // so writes go in-place. On encrypted filesystems nocow is skipped to
-        // preserve encryption and checksums.
-        configfs_write(&format!("{ns_path}/buffered_io"), "0").await?;
-        configfs_write(&format!("{ns_path}/enable"), "1").await?;
-
-        subsys.namespaces.push(Namespace {
+        let id = new_namespace_id(req.backing_volume.as_ref());
+        let namespace = Namespace {
             nsid,
             device_path: req.device_path,
             enabled: true,
             backing_volume: req.backing_volume,
             backing_volume_unresolved: false,
-        });
+            uuid: Some(id.clone()),
+            nguid: Some(id),
+        };
+        configfs_mkdir(&ns_path).await?;
+        configfs_write(&format!("{ns_path}/device_path"), &namespace.device_path).await?;
+        // Direct I/O — vol.img may have nocow set (on non-encrypted filesystems),
+        // so writes go in-place. On encrypted filesystems nocow is skipped to
+        // preserve encryption and checksums.
+        configfs_write(&format!("{ns_path}/buffered_io"), "0").await?;
+        for (attr, value) in namespace_id_writes(&namespace) {
+            configfs_write(&format!("{ns_path}/{attr}"), value).await?;
+        }
+        configfs_write(&format!("{ns_path}/enable"), "1").await?;
+
+        subsys.namespaces.push(namespace);
 
         state_dir()
             .save(&subsys.id, &subsys)
@@ -1467,6 +1569,10 @@ async fn restore_namespace(ns_path: &str, namespace: &Namespace) -> Result<(), N
     }
     configfs_write(&format!("{ns_path}/device_path"), &namespace.device_path).await?;
     configfs_write(&format!("{ns_path}/buffered_io"), "0").await?;
+    // Disabled above, so nvmet accepts the identity writes.
+    for (attr, value) in namespace_id_writes(namespace) {
+        configfs_write(&format!("{ns_path}/{attr}"), value).await?;
+    }
     if namespace.enabled {
         configfs_write(&format!("{ns_path}/enable"), "1").await?;
     }
@@ -1737,7 +1843,152 @@ mod tests {
             enabled: true,
             backing_volume: identity,
             backing_volume_unresolved: false,
+            uuid: None,
+            nguid: None,
         }
+    }
+
+    #[test]
+    fn namespace_id_is_stable_per_volume_and_unique_across_volumes() {
+        let a = derive_namespace_id(&volume("pool-a", 7));
+        assert_eq!(a, derive_namespace_id(&volume("pool-a", 7)));
+        assert_ne!(a, derive_namespace_id(&volume("pool-a", 8)));
+        assert_ne!(a, derive_namespace_id(&volume("pool-b", 7)));
+        assert_ne!(
+            derive_namespace_id(&volume("pool-1", 23)),
+            derive_namespace_id(&volume("pool-12", 3))
+        );
+        assert_eq!(Uuid::parse_str(&a).unwrap().get_version_num(), 5);
+    }
+
+    #[test]
+    fn new_namespace_id_derives_for_volumes_and_randomizes_raw_devices() {
+        let identity = volume("pool", 3);
+        assert_eq!(
+            new_namespace_id(Some(&identity)),
+            derive_namespace_id(&identity)
+        );
+        let raw_a = new_namespace_id(None);
+        assert_ne!(raw_a, new_namespace_id(None));
+        assert_eq!(Uuid::parse_str(&raw_a).unwrap().get_version_num(), 4);
+    }
+
+    #[test]
+    fn legacy_namespace_keeps_its_live_identity() {
+        let identity = volume("pool", 3);
+        let live = "d822377f-5586-4c2e-af7f-26409646b45b";
+        let zero = "00000000-0000-0000-0000-000000000000";
+
+        // Live in configfs (engine restart/upgrade without reboot): adopt the
+        // UUID and keep the all-zero NGUID, so connected initiators see no
+        // identifier change.
+        let mut ns = namespace(1, "/dev/loop0", Some(identity.clone()));
+        let live_nl = format!("{live}\n");
+        assert!(ensure_namespace_id(&mut ns, Some(&live_nl), Some(zero)));
+        assert_eq!(ns.uuid.as_deref(), Some(live));
+        assert_eq!(ns.nguid, None);
+        assert!(!ensure_namespace_id(&mut ns, None, None));
+        assert_eq!(ns.uuid.as_deref(), Some(live));
+
+        // A live non-zero NGUID is kept as it is.
+        let nguid = "11111111-2222-3333-4444-555555555555";
+        let mut ns = namespace(1, "/dev/loop0", Some(identity.clone()));
+        assert!(ensure_namespace_id(&mut ns, Some(live), Some(nguid)));
+        assert_eq!(ns.nguid.as_deref(), Some(nguid));
+
+        // Not live (after a reboot), or nvmet reports a nil/garbage UUID:
+        // derive both from the volume.
+        for live in [None, Some(zero), Some("junk")] {
+            let mut ns = namespace(1, "/dev/loop0", Some(identity.clone()));
+            assert!(ensure_namespace_id(&mut ns, live, None));
+            assert_eq!(ns.uuid, Some(derive_namespace_id(&identity)));
+            assert_eq!(ns.nguid, ns.uuid);
+        }
+
+        // Raw device without a live namespace: random, then stored.
+        let mut raw = namespace(2, "/dev/sdb", None);
+        assert!(ensure_namespace_id(&mut raw, None, None));
+        let first = raw.uuid.clone();
+        assert!(!ensure_namespace_id(&mut raw, None, None));
+        assert_eq!(raw.uuid, first);
+
+        // A stored ID always wins over what is live.
+        let mut stored = namespace(3, "/dev/loop3", Some(identity));
+        stored.uuid = Some("kept".to_string());
+        assert!(!ensure_namespace_id(&mut stored, Some(live), None));
+        assert_eq!(stored.uuid.as_deref(), Some("kept"));
+    }
+
+    #[test]
+    fn namespace_id_writes_only_stored_ids() {
+        let mut ns = namespace(1, "/dev/loop0", None);
+        assert!(namespace_id_writes(&ns).is_empty());
+        ns.uuid = Some("u".to_string());
+        assert_eq!(namespace_id_writes(&ns), [("device_uuid", "u")]);
+        ns.nguid = Some("n".to_string());
+        assert_eq!(
+            namespace_id_writes(&ns),
+            [("device_uuid", "u"), ("device_nguid", "n")]
+        );
+    }
+
+    #[tokio::test]
+    async fn restore_writes_identity_while_disabled() {
+        let root = std::env::temp_dir().join(format!("nasty-nvmeof-{}", Uuid::new_v4()));
+        let ns_path = root.join("namespaces/1");
+        tokio::fs::create_dir_all(&ns_path).await.unwrap();
+        let ns_path = ns_path.to_str().unwrap();
+        let device = root.join("disk");
+        tokio::fs::write(&device, b"").await.unwrap();
+
+        let mut ns = namespace(1, device.to_str().unwrap(), Some(volume("pool", 1)));
+        ns.uuid = Some("8f0e5c9a-6a2b-5c1d-9e3f-0123456789ab".to_string());
+        ns.nguid = ns.uuid.clone();
+        restore_namespace(ns_path, &ns).await.unwrap();
+        for attr in ["device_uuid", "device_nguid"] {
+            assert_eq!(
+                tokio::fs::read_to_string(format!("{ns_path}/{attr}"))
+                    .await
+                    .unwrap(),
+                "8f0e5c9a-6a2b-5c1d-9e3f-0123456789ab"
+            );
+        }
+        assert_eq!(
+            tokio::fs::read_to_string(format!("{ns_path}/enable"))
+                .await
+                .unwrap(),
+            "1"
+        );
+
+        // Legacy state without an ID leaves nvmet's values alone.
+        let fresh = root.join("namespaces/2");
+        tokio::fs::create_dir_all(&fresh).await.unwrap();
+        let fresh = fresh.to_str().unwrap();
+        ns.uuid = None;
+        ns.nguid = None;
+        restore_namespace(fresh, &ns).await.unwrap();
+        assert!(!std::path::Path::new(&format!("{fresh}/device_uuid")).exists());
+        assert!(!std::path::Path::new(&format!("{fresh}/device_nguid")).exists());
+
+        tokio::fs::remove_dir_all(root).await.unwrap();
+    }
+
+    #[test]
+    fn namespace_state_round_trips_id() {
+        let mut ns = namespace(1, "/dev/loop0", None);
+        ns.uuid = Some("id-1".to_string());
+        ns.nguid = Some("id-2".to_string());
+        let back: Namespace = serde_json::from_str(&serde_json::to_string(&ns).unwrap()).unwrap();
+        assert_eq!(back.uuid.as_deref(), Some("id-1"));
+        assert_eq!(back.nguid.as_deref(), Some("id-2"));
+        ns.uuid = None;
+        ns.nguid = None;
+        let json = serde_json::to_string(&ns).unwrap();
+        assert!(!json.contains("uuid") && !json.contains("nguid"));
+        let legacy: Namespace =
+            serde_json::from_str(r#"{"nsid":1,"device_path":"/dev/loop0","enabled":true}"#)
+                .unwrap();
+        assert!(legacy.uuid.is_none());
     }
 
     fn subsystem(name: &str, namespaces: Vec<Namespace>) -> NvmeofSubsystem {
