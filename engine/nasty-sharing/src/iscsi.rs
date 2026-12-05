@@ -435,6 +435,78 @@ fn chap_enabled(userid: Option<&str>, password: Option<&str>) -> Result<bool, Is
     }
 }
 
+/// Name of the link inside a mapped LUN directory (rtslib's "alias").
+const MAPPED_LUN_ALIAS: &str = "nasty";
+
+fn mapped_lun_path(tpg_path: &str, initiator_iqn: &str, lun_id: u32) -> String {
+    format!("{tpg_path}/acls/{initiator_iqn}/lun_{lun_id}")
+}
+
+/// Map a TPG LUN into an initiator's ACL under the same LUN number, as
+/// targetcli did. With `generate_node_acls` off, an ACL without mapped LUNs
+/// logs in and sees nothing. Idempotent.
+async fn map_acl_lun(tpg_path: &str, initiator_iqn: &str, lun_id: u32) -> Result<(), IscsiError> {
+    let path = mapped_lun_path(tpg_path, initiator_iqn, lun_id);
+    if mapped_lun_link(&path).await.is_some() {
+        return Ok(());
+    }
+    configfs_mkdir(&path).await?;
+    let link = format!("{path}/{MAPPED_LUN_ALIAS}");
+    if let Err(error) = configfs_symlink(&format!("{tpg_path}/lun/lun_{lun_id}"), &link).await {
+        let _ = configfs_rmdir(&path).await;
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// The link inside a mapped LUN directory, whatever it is called (targetcli
+/// used random aliases).
+async fn mapped_lun_link(path: &str) -> Option<String> {
+    let mut entries = tokio::fs::read_dir(path).await.ok()?;
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        if entry.file_type().await.is_ok_and(|t| t.is_symlink()) {
+            return entry.file_name().to_str().map(str::to_string);
+        }
+    }
+    None
+}
+
+/// Remove one mapped LUN: its link, then its directory. Already gone is fine.
+async fn unmap_acl_lun(path: &str) -> Result<(), IscsiError> {
+    if tokio::fs::symlink_metadata(path).await.is_err() {
+        return Ok(());
+    }
+    if let Some(link) = mapped_lun_link(path).await {
+        configfs_unlink(&format!("{path}/{link}")).await?;
+    }
+    configfs_rmdir(path).await
+}
+
+/// Remove every mapped LUN of an ACL. configfs refuses to remove an ACL
+/// directory that still has them.
+async fn unmap_all_acl_luns(acl_path: &str) -> Result<(), IscsiError> {
+    let Ok(mut entries) = tokio::fs::read_dir(acl_path).await else {
+        return Ok(());
+    };
+    let mut mapped = Vec::new();
+    while let Some(entry) = entries.next_entry().await? {
+        if let Some(name) = entry.file_name().to_str()
+            && is_mapped_lun_dir(name)
+        {
+            mapped.push(format!("{acl_path}/{name}"));
+        }
+    }
+    for path in mapped {
+        unmap_acl_lun(&path).await?;
+    }
+    Ok(())
+}
+
+fn is_mapped_lun_dir(name: &str) -> bool {
+    name.strip_prefix("lun_")
+        .is_some_and(|n| !n.is_empty() && n.parse::<u32>().is_ok())
+}
+
 async fn rollback_new_acl(
     acl_path: &str,
     tpg_path: &str,
@@ -443,6 +515,7 @@ async fn rollback_new_acl(
 ) -> Result<(), IscsiError> {
     let enable_path = format!("{tpg_path}/enable");
     configfs_write(&enable_path, "0").await?;
+    unmap_all_acl_luns(acl_path).await?;
     configfs_rmdir(acl_path).await?;
     configfs_write(
         &format!("{tpg_path}/attrib/generate_node_acls"),
@@ -567,7 +640,11 @@ impl IscsiService {
             }
         }
         let expected_targets = targets.iter().map(|target| target.iqn.clone()).collect();
-        if let Err(error) = patch_saveconfig(&patches, &serials, &expected_targets).await {
+        let access = targets
+            .iter()
+            .map(|target| (target.iqn.clone(), target_access(target)))
+            .collect();
+        if let Err(error) = patch_saveconfig(&patches, &serials, &expected_targets, &access).await {
             warn!("Failed to patch iSCSI saveconfig safely: {error}");
             safe_to_restore = false;
         }
@@ -905,6 +982,7 @@ impl IscsiService {
         // Remove ACL dirs first (must be empty before TPG removal)
         for acl in &target.acls {
             let acl_path = format!("{tpg_path}/acls/{}", acl.initiator_iqn);
+            let _ = unmap_all_acl_luns(&acl_path).await;
             let _ = configfs_rmdir(&acl_path).await;
         }
 
@@ -1020,18 +1098,30 @@ impl IscsiService {
         let bs_path = format!("{hba_path}/{backstore_name}");
         configfs_mkdir(&bs_path).await?;
 
-        // Create LUN in TPG and symlink to backstore
-        let lun_path = format!("{ISCSI_BASE}/{}/tpgt_1/lun/lun_{lun_id}", target.iqn);
+        // Create LUN in TPG and symlink to backstore, then expose it to every
+        // ACL'd initiator.
+        let tpg_path = format!("{ISCSI_BASE}/{}/tpgt_1", target.iqn);
+        let lun_path = format!("{tpg_path}/lun/lun_{lun_id}");
+        let lun_link = format!("{lun_path}/{backstore_name}");
         let export = async {
             for (attr, value) in &writes {
                 configfs_write(&format!("{bs_path}/{attr}"), value).await?;
             }
             configfs_mkdir(&lun_path).await?;
-            configfs_symlink(&bs_path, &format!("{lun_path}/{backstore_name}")).await
+            configfs_symlink(&bs_path, &lun_link).await?;
+            for acl in &target.acls {
+                map_acl_lun(&tpg_path, &acl.initiator_iqn, lun_id).await?;
+            }
+            Ok::<(), IscsiError>(())
         }
         .await;
         if let Err(error) = export {
             // Nothing references this backstore yet; don't leave it behind.
+            for acl in &target.acls {
+                let _ =
+                    unmap_acl_lun(&mapped_lun_path(&tpg_path, &acl.initiator_iqn, lun_id)).await;
+            }
+            let _ = configfs_unlink(&lun_link).await;
             let _ = configfs_rmdir(&lun_path).await;
             let _ = configfs_write(&format!("{bs_path}/enable"), "0").await;
             let _ = configfs_rmdir(&bs_path).await;
@@ -1078,9 +1168,15 @@ impl IscsiService {
             .ok_or_else(|| IscsiError::NotFound(format!("LUN {} not found", req.lun_id)))?;
 
         let lun = &target.luns[lun_idx];
+        let tpg_path = format!("{ISCSI_BASE}/{}/tpgt_1", target.iqn);
+
+        // Unmap from the ACLs first: the TPG LUN can't go while they link to it.
+        for acl in &target.acls {
+            unmap_acl_lun(&mapped_lun_path(&tpg_path, &acl.initiator_iqn, lun.lun_id)).await?;
+        }
 
         // Remove symlink and LUN dir
-        let lun_path = format!("{ISCSI_BASE}/{}/tpgt_1/lun/lun_{}", target.iqn, lun.lun_id);
+        let lun_path = format!("{tpg_path}/lun/lun_{}", lun.lun_id);
         let _ = configfs_unlink(&format!("{lun_path}/{}", lun.backstore_name)).await;
         let _ = configfs_rmdir(&lun_path).await;
 
@@ -1143,6 +1239,9 @@ impl IscsiService {
         }
 
         let configure = async {
+            for lun in &target.luns {
+                map_acl_lun(&tpg_path, &req.initiator_iqn, lun.lun_id).await?;
+            }
             if enable_chap && let (Some(userid), Some(password)) = (&req.userid, &req.password) {
                 // An incomplete setup must deny login rather than inherit open TPG auth.
                 configfs_write(&format!("{acl_path}/attrib/authentication"), "1").await?;
@@ -1266,6 +1365,7 @@ impl IscsiService {
 
         let tpg_path = format!("{ISCSI_BASE}/{}/tpgt_1", target.iqn);
         let acl_path = format!("{tpg_path}/acls/{}", req.initiator_iqn);
+        unmap_all_acl_luns(&acl_path).await?;
         let _ = configfs_rmdir(&acl_path).await;
 
         target.acls.retain(|a| a.initiator_iqn != req.initiator_iqn);
@@ -1760,13 +1860,15 @@ async fn patch_saveconfig(
     backstores: &std::collections::HashMap<String, String>,
     serials: &std::collections::HashMap<String, String>,
     targets: &std::collections::HashSet<String>,
+    access: &std::collections::HashMap<String, TargetAccess>,
 ) -> Result<(), String> {
     let text = tokio::fs::read_to_string(SAVECONFIG)
         .await
         .map_err(|e| format!("read {SAVECONFIG}: {e}"))?;
     let mut json: serde_json::Value =
         serde_json::from_str(&text).map_err(|e| format!("parse {SAVECONFIG}: {e}"))?;
-    let changed = patch_saveconfig_value(&mut json, backstores, serials, targets)?;
+    let mut changed = patch_saveconfig_value(&mut json, backstores, serials, targets)?;
+    changed |= patch_saveconfig_mapped_luns(&mut json, access);
     if changed {
         let out = serde_json::to_string_pretty(&json)
             .map_err(|e| format!("serialize {SAVECONFIG}: {e}"))?;
@@ -1775,6 +1877,98 @@ async fn patch_saveconfig(
             .map_err(|e| format!("write {SAVECONFIG}: {e}"))?;
     }
     Ok(())
+}
+
+/// Which initiators should see which LUNs of one target, from NASty's state.
+#[derive(Debug, Default)]
+struct TargetAccess {
+    acls: Vec<String>,
+    luns: Vec<u32>,
+}
+
+fn target_access(target: &IscsiTarget) -> TargetAccess {
+    TargetAccess {
+        acls: target
+            .acls
+            .iter()
+            .map(|acl| acl.initiator_iqn.clone())
+            .collect(),
+        luns: target.luns.iter().map(|lun| lun.lun_id).collect(),
+    }
+}
+
+/// Add the ACL LUN mappings that NASty's configfs path never created to
+/// saveconfig.json, so targets that already exist get them at restore
+/// without anyone re-adding their ACLs. Only adds missing entries, and only
+/// for LUNs the saved TPG has (targetcli rejects a mapping to a missing LUN).
+fn patch_saveconfig_mapped_luns(
+    json: &mut serde_json::Value,
+    access: &std::collections::HashMap<String, TargetAccess>,
+) -> bool {
+    let mut changed = false;
+    let Some(targets) = json.get_mut("targets").and_then(|v| v.as_array_mut()) else {
+        return false;
+    };
+    for target in targets {
+        let Some(wanted) = target
+            .get("wwn")
+            .and_then(|v| v.as_str())
+            .and_then(|wwn| access.get(wwn))
+        else {
+            continue;
+        };
+        let Some(tpgs) = target.get_mut("tpgs").and_then(|v| v.as_array_mut()) else {
+            continue;
+        };
+        for tpg in tpgs {
+            if tpg.get("tag").and_then(|v| v.as_u64()) != Some(1) {
+                continue;
+            }
+            let saved_luns: std::collections::HashSet<u64> = tpg
+                .get("luns")
+                .and_then(|v| v.as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|lun| lun.get("index").and_then(|v| v.as_u64()))
+                .collect();
+            let Some(acls) = tpg.get_mut("node_acls").and_then(|v| v.as_array_mut()) else {
+                continue;
+            };
+            for acl in acls {
+                let is_wanted = acl
+                    .get("node_wwn")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|iqn| wanted.acls.iter().any(|w| w.eq_ignore_ascii_case(iqn)));
+                if !is_wanted {
+                    continue;
+                }
+                if acl.get("mapped_luns").and_then(|v| v.as_array()).is_none() {
+                    acl["mapped_luns"] = serde_json::Value::Array(Vec::new());
+                }
+                let Some(mapped) = acl["mapped_luns"].as_array_mut() else {
+                    continue;
+                };
+                for &lun_id in &wanted.luns {
+                    let index = u64::from(lun_id);
+                    let present = mapped
+                        .iter()
+                        .any(|m| m.get("index").and_then(|v| v.as_u64()) == Some(index));
+                    if present || !saved_luns.contains(&index) {
+                        continue;
+                    }
+                    info!("Adding saveconfig.json mapped LUN {lun_id} for initiator ACL");
+                    mapped.push(serde_json::json!({
+                        "index": index,
+                        "tpg_lun": index,
+                        "write_protect": false,
+                        "alias": MAPPED_LUN_ALIAS,
+                    }));
+                    changed = true;
+                }
+            }
+        }
+    }
+    changed
 }
 
 async fn validate_no_saved_exports() -> Result<(), String> {
@@ -2086,6 +2280,170 @@ mod tests {
         assert!(create_target_dirs(base, "iqn.test:cold").await.is_err());
 
         tokio::fs::remove_dir_all(root).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn acl_lun_mapping_links_tpg_lun_and_unmaps_cleanly() {
+        let root = std::env::temp_dir().join(format!("nasty-iscsi-{}", Uuid::new_v4()));
+        let tpg = root.join("tpgt_1");
+        let tpg_path = tpg.to_str().unwrap();
+        let iqn = "iqn.1986-03.com.sun:01:host";
+        let acl_path = format!("{tpg_path}/acls/{iqn}");
+        for lun in 0..2 {
+            tokio::fs::create_dir_all(format!("{tpg_path}/lun/lun_{lun}"))
+                .await
+                .unwrap();
+        }
+        tokio::fs::create_dir_all(format!("{acl_path}/attrib"))
+            .await
+            .unwrap();
+
+        map_acl_lun(tpg_path, iqn, 0).await.unwrap();
+        map_acl_lun(tpg_path, iqn, 1).await.unwrap();
+        // Idempotent: a second call keeps the one link.
+        map_acl_lun(tpg_path, iqn, 1).await.unwrap();
+
+        let link = format!("{acl_path}/lun_1/{MAPPED_LUN_ALIAS}");
+        assert_eq!(
+            tokio::fs::read_link(&link).await.unwrap(),
+            std::path::PathBuf::from(format!("{tpg_path}/lun/lun_1"))
+        );
+        assert_eq!(
+            mapped_lun_link(&format!("{acl_path}/lun_1"))
+                .await
+                .as_deref(),
+            Some(MAPPED_LUN_ALIAS)
+        );
+
+        // A mapping targetcli made, with its random alias, unmaps too.
+        let legacy = format!("{acl_path}/lun_7");
+        tokio::fs::create_dir(&legacy).await.unwrap();
+        tokio::fs::symlink(
+            format!("{tpg_path}/lun/lun_0"),
+            format!("{legacy}/5c0ffee123"),
+        )
+        .await
+        .unwrap();
+
+        // remove_lun's path: one mapping goes, the others stay.
+        unmap_acl_lun(&mapped_lun_path(tpg_path, iqn, 0))
+            .await
+            .unwrap();
+        assert!(!std::path::Path::new(&format!("{acl_path}/lun_0")).exists());
+        assert!(std::path::Path::new(&format!("{acl_path}/lun_1")).exists());
+        // Already gone is not an error.
+        unmap_acl_lun(&mapped_lun_path(tpg_path, iqn, 0))
+            .await
+            .unwrap();
+
+        // remove_acl / delete path: everything mapped goes, other ACL
+        // contents stay, and the ACL directory can then be removed.
+        unmap_all_acl_luns(&acl_path).await.unwrap();
+        assert!(!std::path::Path::new(&format!("{acl_path}/lun_1")).exists());
+        assert!(!std::path::Path::new(&legacy).exists());
+        assert!(std::path::Path::new(&format!("{acl_path}/attrib")).is_dir());
+        // The TPG LUNs themselves are untouched.
+        assert!(std::path::Path::new(&format!("{tpg_path}/lun/lun_1")).is_dir());
+        // An ACL directory that doesn't exist has nothing to unmap.
+        unmap_all_acl_luns(&format!("{tpg_path}/acls/iqn.missing"))
+            .await
+            .unwrap();
+
+        tokio::fs::remove_dir_all(root).await.unwrap();
+    }
+
+    #[test]
+    fn only_lun_n_entries_are_mapped_lun_dirs() {
+        assert!(is_mapped_lun_dir("lun_0"));
+        assert!(is_mapped_lun_dir("lun_255"));
+        for name in [
+            "lun_",
+            "lun_x",
+            "attrib",
+            "auth",
+            "param",
+            "lun0",
+            "fabric_statistics",
+        ] {
+            assert!(!is_mapped_lun_dir(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn saveconfig_gets_missing_acl_lun_mappings() {
+        let mut json = serde_json::json!({
+            "storage_objects": [],
+            "targets": [
+                {
+                    "wwn": "iqn.test:acl",
+                    "tpgs": [{
+                        "tag": 1,
+                        "luns": [{"index": 0}, {"index": 1}],
+                        "node_acls": [
+                            {"node_wwn": "iqn.1986-03.com.sun:01:host", "mapped_luns": []},
+                            {"node_wwn": "IQN.TEST:MIXED-CASE"},
+                            {"node_wwn": "iqn.test:kept", "mapped_luns": [
+                                {"index": 0, "tpg_lun": 0, "write_protect": true, "alias": "abc"}
+                            ]},
+                            {"node_wwn": "iqn.test:unknown", "mapped_luns": []}
+                        ]
+                    }]
+                },
+                {"wwn": "iqn.test:other", "tpgs": [{"tag": 1, "luns": [{"index": 0}],
+                    "node_acls": [{"node_wwn": "iqn.test:x", "mapped_luns": []}]}]}
+            ]
+        });
+        let access = std::collections::HashMap::from([(
+            "iqn.test:acl".to_string(),
+            TargetAccess {
+                acls: vec![
+                    "iqn.1986-03.com.sun:01:host".to_string(),
+                    "iqn.test:mixed-case".to_string(),
+                    "iqn.test:kept".to_string(),
+                ],
+                // LUN 2 is in state but not in the saved TPG: never map it.
+                luns: vec![0, 1, 2],
+            },
+        )]);
+
+        assert!(patch_saveconfig_mapped_luns(&mut json, &access));
+        let acls = &json["targets"][0]["tpgs"][0]["node_acls"];
+        let indexes = |acl: &serde_json::Value| -> Vec<u64> {
+            acl["mapped_luns"]
+                .as_array()
+                .map(|m| m.iter().map(|e| e["index"].as_u64().unwrap()).collect())
+                .unwrap_or_default()
+        };
+        assert_eq!(indexes(&acls[0]), [0, 1]);
+        assert_eq!(acls[0]["mapped_luns"][1]["tpg_lun"], 1);
+        assert_eq!(acls[0]["mapped_luns"][1]["write_protect"], false);
+        assert_eq!(indexes(&acls[1]), [0, 1]);
+        // An existing mapping is left exactly as it was.
+        assert_eq!(indexes(&acls[2]), [0, 1]);
+        assert_eq!(acls[2]["mapped_luns"][0]["write_protect"], true);
+        assert_eq!(acls[2]["mapped_luns"][0]["alias"], "abc");
+        // ACLs and targets NASty doesn't know about are not touched.
+        assert!(indexes(&acls[3]).is_empty());
+        assert!(indexes(&json["targets"][1]["tpgs"][0]["node_acls"][0]).is_empty());
+
+        assert!(!patch_saveconfig_mapped_luns(&mut json, &access));
+    }
+
+    #[test]
+    fn target_access_lists_acls_and_luns() {
+        let mut t = target(
+            "acl",
+            vec![lun(0, "/dev/loop0", None), lun(3, "/dev/sdb", None)],
+        );
+        t.acls.push(Acl {
+            initiator_iqn: "iqn.test:host".to_string(),
+            userid: None,
+            password: None,
+            password_encrypted: None,
+        });
+        let access = target_access(&t);
+        assert_eq!(access.acls, ["iqn.test:host"]);
+        assert_eq!(access.luns, [0, 3]);
     }
 
     #[test]
