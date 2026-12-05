@@ -1671,6 +1671,7 @@ mod tests {
             size_bytes: None,
             backing_volume: identity,
             backing_volume_unresolved: false,
+            unit_serial: None,
         }
     }
 

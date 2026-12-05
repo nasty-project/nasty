@@ -84,6 +84,73 @@ pub struct Lun {
     /// Prevents startup from trusting a stale legacy loop path.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub backing_volume_unresolved: bool,
+    /// T10 VPD unit serial written to the backstore. LIO derives the LUN's
+    /// NAA designator (VPD page 0x83) from it, so it must be unique and stable:
+    /// initiators identify disks, and multipath groups paths, by that WWN.
+    /// Derived from `backing_volume` when there is one, otherwise generated
+    /// once; stored either way so it never changes after first assignment.
+    /// `None` only in state written before serials existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit_serial: Option<String>,
+}
+
+/// Namespace for UUIDv5 unit serials of NASty-managed block volumes.
+fn unit_serial_namespace() -> Uuid {
+    Uuid::new_v5(&Uuid::NAMESPACE_DNS, b"lun-unit-serial.iscsi.nasty")
+}
+
+/// Stable unit serial for a managed block volume: the same volume always
+/// gets the same serial, different volumes get different ones.
+fn derive_unit_serial(volume: &BlockVolumeId) -> String {
+    let name = format!("{}/{}", volume.filesystem_uuid, volume.subvolume_id);
+    Uuid::new_v5(&unit_serial_namespace(), name.as_bytes()).to_string()
+}
+
+/// Serial for a new LUN. A raw block device or file has no NASty identity
+/// to derive from, so it gets a random serial that is then stored.
+fn new_unit_serial(backing_volume: Option<&BlockVolumeId>) -> String {
+    match backing_volume {
+        Some(volume) => derive_unit_serial(volume),
+        None => Uuid::new_v4().to_string(),
+    }
+}
+
+/// Give a LUN from older state a serial. Returns whether it changed.
+fn ensure_unit_serial(lun: &mut Lun) -> bool {
+    if lun.unit_serial.as_deref().is_some_and(|s| !s.is_empty()) {
+        return false;
+    }
+    lun.unit_serial = Some(new_unit_serial(lun.backing_volume.as_ref()));
+    true
+}
+
+/// Ordered attribute writes that configure a new backstore, relative to its
+/// configfs directory. LIO only accepts `wwn/vpd_unit_serial` on a configured
+/// (enabled) backstore that is not yet exported, so the serial goes after
+/// `enable` and before the caller links the backstore into a LUN.
+fn backstore_setup_writes(
+    backstore_type: &str,
+    backstore_path: &str,
+    size_bytes: Option<u64>,
+    unit_serial: &str,
+) -> Result<Vec<(&'static str, String)>, IscsiError> {
+    let control = match backstore_type {
+        "block" => format!("udev_path={backstore_path}"),
+        "fileio" => {
+            let size = size_bytes.unwrap_or(1_073_741_824);
+            format!("fd_dev_name={backstore_path},fd_dev_size={size}")
+        }
+        other => {
+            return Err(IscsiError::CommandFailed(format!(
+                "Unknown backstore type: {other}"
+            )));
+        }
+    };
+    Ok(vec![
+        ("control", control),
+        ("enable", "1".to_string()),
+        ("wwn/vpd_unit_serial", unit_serial.to_string()),
+    ])
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -454,10 +521,16 @@ impl IscsiService {
             };
         }
         let mut patches = std::collections::HashMap::new();
+        let mut serials = std::collections::HashMap::new();
         let mut safe_to_restore = true;
         let mut any_changed = false;
         for target in &mut targets {
-            let (changed, target_safe, target_patches) = remap_target(target, mappings);
+            let (mut changed, target_safe, target_patches) = remap_target(target, mappings);
+            // LUNs created before unit serials existed. Without one in
+            // saveconfig, LIO's restore invents a random serial each boot.
+            for lun in &mut target.luns {
+                changed |= ensure_unit_serial(lun);
+            }
             any_changed |= changed;
             let persisted = if changed {
                 match state_dir().save(&target.id, target).await {
@@ -492,10 +565,20 @@ impl IscsiService {
                     path,
                     &mut safe_to_restore,
                 );
+                // Only a persisted serial is stable; an unsaved random one
+                // would differ again next boot, so leave saveconfig alone.
+                if persisted && let Some(serial) = &lun.unit_serial {
+                    insert_backstore_patch(
+                        &mut serials,
+                        lun.backstore_name.clone(),
+                        serial.clone(),
+                        &mut safe_to_restore,
+                    );
+                }
             }
         }
         let expected_targets = targets.iter().map(|target| target.iqn.clone()).collect();
-        if let Err(error) = patch_saveconfig(&patches, &expected_targets).await {
+        if let Err(error) = patch_saveconfig(&patches, &serials, &expected_targets).await {
             warn!("Failed to patch iSCSI saveconfig safely: {error}");
             safe_to_restore = false;
         }
@@ -935,36 +1018,39 @@ impl IscsiService {
 
         let hba_type = backstore_hba_type(&backstore_type);
         let hba_idx = next_hba_index(hba_type).await;
+        let unit_serial = new_unit_serial(req.backing_volume.as_ref());
+        let writes = backstore_setup_writes(
+            &backstore_type,
+            &req.backstore_path,
+            req.size_bytes,
+            &unit_serial,
+        )?;
 
         // Create backstore in configfs
-        let bs_path = format!("{CORE_BASE}/{hba_type}_{hba_idx}/{backstore_name}");
+        let hba_path = format!("{CORE_BASE}/{hba_type}_{hba_idx}");
+        let bs_path = format!("{hba_path}/{backstore_name}");
         configfs_mkdir(&bs_path).await?;
-
-        match backstore_type.as_str() {
-            "block" => {
-                configfs_write(
-                    &format!("{bs_path}/control"),
-                    &format!("udev_path={}", req.backstore_path),
-                )
-                .await?;
-            }
-            "fileio" => {
-                let size = req.size_bytes.unwrap_or(1_073_741_824);
-                configfs_write(
-                    &format!("{bs_path}/control"),
-                    &format!("fd_dev_name={},fd_dev_size={size}", req.backstore_path),
-                )
-                .await?;
-            }
-            _ => unreachable!(),
-        }
-
-        configfs_write(&format!("{bs_path}/enable"), "1").await?;
 
         // Create LUN in TPG and symlink to backstore
         let lun_path = format!("{ISCSI_BASE}/{}/tpgt_1/lun/lun_{lun_id}", target.iqn);
-        configfs_mkdir(&lun_path).await?;
-        configfs_symlink(&bs_path, &format!("{lun_path}/{backstore_name}")).await?;
+        let export = async {
+            for (attr, value) in &writes {
+                configfs_write(&format!("{bs_path}/{attr}"), value).await?;
+            }
+            configfs_mkdir(&lun_path).await?;
+            configfs_symlink(&bs_path, &format!("{lun_path}/{backstore_name}")).await
+        }
+        .await;
+        if let Err(error) = export {
+            // Nothing references this backstore yet; don't leave it behind.
+            let _ = configfs_rmdir(&lun_path).await;
+            let _ = configfs_write(&format!("{bs_path}/enable"), "0").await;
+            let _ = configfs_rmdir(&bs_path).await;
+            if hba_is_empty(&hba_path).await {
+                let _ = configfs_rmdir(&hba_path).await;
+            }
+            return Err(error);
+        }
 
         let lun = Lun {
             lun_id,
@@ -974,6 +1060,7 @@ impl IscsiService {
             size_bytes: req.size_bytes,
             backing_volume: req.backing_volume,
             backing_volume_unresolved: false,
+            unit_serial: Some(unit_serial),
         };
 
         target.luns.push(lun);
@@ -1464,7 +1551,7 @@ fn insert_backstore_patch(
             entry.insert(path);
         }
         std::collections::hash_map::Entry::Occupied(entry) if entry.get() != &path => {
-            warn!("Duplicate iSCSI backstore name '{name}' has conflicting devices");
+            warn!("Duplicate iSCSI backstore name '{name}' has conflicting values");
             *safe_to_restore = false;
         }
         std::collections::hash_map::Entry::Occupied(_) => {}
@@ -1682,6 +1769,7 @@ async fn wait_for_target_ready(iqn: &str) {
 /// Patch /etc/target/saveconfig.json by exact persisted backstore name.
 async fn patch_saveconfig(
     backstores: &std::collections::HashMap<String, String>,
+    serials: &std::collections::HashMap<String, String>,
     targets: &std::collections::HashSet<String>,
 ) -> Result<(), String> {
     let text = tokio::fs::read_to_string(SAVECONFIG)
@@ -1689,7 +1777,7 @@ async fn patch_saveconfig(
         .map_err(|e| format!("read {SAVECONFIG}: {e}"))?;
     let mut json: serde_json::Value =
         serde_json::from_str(&text).map_err(|e| format!("parse {SAVECONFIG}: {e}"))?;
-    let changed = patch_saveconfig_value(&mut json, backstores, targets)?;
+    let changed = patch_saveconfig_value(&mut json, backstores, serials, targets)?;
     if changed {
         let out = serde_json::to_string_pretty(&json)
             .map_err(|e| format!("serialize {SAVECONFIG}: {e}"))?;
@@ -1730,6 +1818,7 @@ fn validate_empty_saveconfig_value(json: &serde_json::Value) -> Result<(), Strin
 fn patch_saveconfig_value(
     json: &mut serde_json::Value,
     backstores: &std::collections::HashMap<String, String>,
+    serials: &std::collections::HashMap<String, String>,
     targets: &std::collections::HashSet<String>,
 ) -> Result<bool, String> {
     let Some(objects) = json
@@ -1761,6 +1850,15 @@ fn patch_saveconfig_value(
                 obj["dev"] = serde_json::Value::String(new_dev.clone());
                 changed = true;
             }
+        }
+        // targetcli restores a storage object's serial from `wwn`; an empty
+        // one makes it generate a random serial instead.
+        if let Some(serial) = serials.get(&name)
+            && obj.get("wwn").and_then(|v| v.as_str()) != Some(serial.as_str())
+        {
+            info!("Setting saveconfig.json backstore '{name}' unit serial to {serial}");
+            obj["wwn"] = serde_json::Value::String(serial.clone());
+            changed = true;
         }
     }
     if objects.len() != backstores.len() {
@@ -1969,6 +2067,7 @@ mod tests {
             size_bytes: None,
             backing_volume: identity,
             backing_volume_unresolved: false,
+            unit_serial: None,
         }
     }
 
@@ -2175,6 +2274,7 @@ mod tests {
         .unwrap();
         assert!(lun.backing_volume.is_none());
         assert!(!lun.backing_volume_unresolved);
+        assert!(lun.unit_serial.is_none());
     }
 
     #[test]
@@ -2192,7 +2292,9 @@ mod tests {
         ]);
         let targets = std::collections::HashSet::from(["iqn.test:target".to_string()]);
 
-        assert!(patch_saveconfig_value(&mut json, &patches, &targets).unwrap());
+        assert!(
+            patch_saveconfig_value(&mut json, &patches, &Default::default(), &targets).unwrap()
+        );
         assert_eq!(json["storage_objects"][0]["dev"], "/dev/loop9");
         assert_eq!(json["storage_objects"][1]["dev"], "/dev/loop4");
     }
@@ -2203,7 +2305,131 @@ mod tests {
         let patches =
             std::collections::HashMap::from([("missing".to_string(), "/dev/loop9".to_string())]);
 
-        assert!(patch_saveconfig_value(&mut json, &patches, &Default::default()).is_err());
+        assert!(
+            patch_saveconfig_value(
+                &mut json,
+                &patches,
+                &Default::default(),
+                &Default::default()
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn saveconfig_patch_fills_unit_serials() {
+        let mut json = serde_json::json!({
+            "storage_objects": [
+                {"name": "empty", "dev": "/dev/loop0", "wwn": ""},
+                {"name": "random", "dev": "/dev/loop1", "wwn": "0f0e5c9a-random"},
+                {"name": "kept", "dev": "/dev/loop2", "wwn": "serial-kept"},
+                {"name": "untracked", "dev": "/dev/loop3", "wwn": ""}
+            ],
+            "targets": [{"wwn": "iqn.test:target"}]
+        });
+        let patches = std::collections::HashMap::from([
+            ("empty".to_string(), "/dev/loop0".to_string()),
+            ("random".to_string(), "/dev/loop1".to_string()),
+            ("kept".to_string(), "/dev/loop2".to_string()),
+            ("untracked".to_string(), "/dev/loop3".to_string()),
+        ]);
+        let serials = std::collections::HashMap::from([
+            ("empty".to_string(), "serial-empty".to_string()),
+            ("random".to_string(), "serial-random".to_string()),
+            ("kept".to_string(), "serial-kept".to_string()),
+        ]);
+        let targets = std::collections::HashSet::from(["iqn.test:target".to_string()]);
+
+        assert!(patch_saveconfig_value(&mut json, &patches, &serials, &targets).unwrap());
+        assert_eq!(json["storage_objects"][0]["wwn"], "serial-empty");
+        // NASty's stored serial is authoritative over one LIO generated.
+        assert_eq!(json["storage_objects"][1]["wwn"], "serial-random");
+        assert_eq!(json["storage_objects"][2]["wwn"], "serial-kept");
+        // No persisted serial: leave it alone rather than pin an unsaved one.
+        assert_eq!(json["storage_objects"][3]["wwn"], "");
+
+        // Already in place: nothing to write.
+        assert!(!patch_saveconfig_value(&mut json, &patches, &serials, &targets).unwrap());
+    }
+
+    #[test]
+    fn unit_serial_is_stable_per_volume_and_unique_across_volumes() {
+        let a = derive_unit_serial(&volume("pool-a", 7));
+        assert_eq!(a, derive_unit_serial(&volume("pool-a", 7)));
+        assert_ne!(a, derive_unit_serial(&volume("pool-a", 8)));
+        assert_ne!(a, derive_unit_serial(&volume("pool-b", 7)));
+        // The separator keeps (pool-1, 23) and (pool-12, 3) apart.
+        assert_ne!(
+            derive_unit_serial(&volume("pool-1", 23)),
+            derive_unit_serial(&volume("pool-12", 3))
+        );
+        // A UUID string: well inside LIO's 254-byte VPD serial limit.
+        assert_eq!(Uuid::parse_str(&a).unwrap().get_version_num(), 5);
+    }
+
+    #[test]
+    fn new_unit_serial_derives_for_volumes_and_randomizes_raw_devices() {
+        let identity = volume("pool", 3);
+        assert_eq!(
+            new_unit_serial(Some(&identity)),
+            derive_unit_serial(&identity)
+        );
+        let raw_a = new_unit_serial(None);
+        let raw_b = new_unit_serial(None);
+        assert_ne!(raw_a, raw_b);
+        assert_eq!(Uuid::parse_str(&raw_a).unwrap().get_version_num(), 4);
+    }
+
+    #[test]
+    fn ensure_unit_serial_fills_legacy_luns_once() {
+        let identity = volume("pool", 3);
+        let mut managed = lun(0, "/dev/loop0", Some(identity.clone()));
+        assert!(ensure_unit_serial(&mut managed));
+        assert_eq!(managed.unit_serial, Some(derive_unit_serial(&identity)));
+        assert!(!ensure_unit_serial(&mut managed));
+
+        let mut raw = lun(1, "/dev/sdb", None);
+        assert!(ensure_unit_serial(&mut raw));
+        let first = raw.unit_serial.clone();
+        assert!(!ensure_unit_serial(&mut raw));
+        assert_eq!(raw.unit_serial, first);
+
+        // A stored serial is never re-derived, even once an identity is known.
+        let mut stored = lun(2, "/dev/loop2", Some(identity));
+        stored.unit_serial = Some("kept".to_string());
+        assert!(!ensure_unit_serial(&mut stored));
+        assert_eq!(stored.unit_serial.as_deref(), Some("kept"));
+
+        let mut blank = lun(3, "/dev/loop3", None);
+        blank.unit_serial = Some(String::new());
+        assert!(ensure_unit_serial(&mut blank));
+    }
+
+    #[test]
+    fn backstore_serial_is_written_after_enable() {
+        for (backstore_type, path) in [("block", "/dev/loop0"), ("fileio", "/pool/disk.img")] {
+            let writes =
+                backstore_setup_writes(backstore_type, path, Some(4096), "serial-1").unwrap();
+            let attrs: Vec<&str> = writes.iter().map(|(attr, _)| *attr).collect();
+            assert_eq!(attrs, ["control", "enable", "wwn/vpd_unit_serial"]);
+            assert_eq!(writes[2].1, "serial-1");
+        }
+        assert_eq!(
+            backstore_setup_writes("fileio", "/pool/disk.img", Some(4096), "s").unwrap()[0].1,
+            "fd_dev_name=/pool/disk.img,fd_dev_size=4096"
+        );
+        assert!(backstore_setup_writes("pscsi", "/dev/sg0", None, "s").is_err());
+    }
+
+    #[test]
+    fn lun_state_round_trips_unit_serial() {
+        let mut lun = lun(0, "/dev/loop0", None);
+        lun.unit_serial = Some("serial-1".to_string());
+        let json = serde_json::to_string(&lun).unwrap();
+        let back: Lun = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.unit_serial.as_deref(), Some("serial-1"));
+        lun.unit_serial = None;
+        assert!(!serde_json::to_string(&lun).unwrap().contains("unit_serial"));
     }
 
     #[test]
@@ -2222,7 +2448,9 @@ mod tests {
             std::collections::HashMap::from([("expected".to_string(), "/dev/loop0".to_string())]);
         let targets = std::collections::HashSet::from(["iqn.test:expected".to_string()]);
 
-        assert!(patch_saveconfig_value(&mut json, &patches, &targets).is_err());
+        assert!(
+            patch_saveconfig_value(&mut json, &patches, &Default::default(), &targets).is_err()
+        );
     }
 
     #[test]
