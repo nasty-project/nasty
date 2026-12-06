@@ -87,32 +87,21 @@ pub struct Lun {
     /// T10 VPD unit serial written to the backstore. LIO derives the LUN's
     /// NAA designator (VPD page 0x83) from it, so it must be unique and stable:
     /// initiators identify disks, and multipath groups paths, by that WWN.
-    /// Derived from `backing_volume` when there is one, otherwise generated
-    /// once; stored either way so it never changes after first assignment.
-    /// `None` only in state written before serials existed.
+    /// Generated once, at random, and stored, so it never changes after first
+    /// assignment. `None` only in state written before serials existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unit_serial: Option<String>,
 }
 
-/// Namespace for UUIDv5 unit serials of NASty-managed block volumes.
-fn unit_serial_namespace() -> Uuid {
-    Uuid::new_v5(&Uuid::NAMESPACE_DNS, b"lun-unit-serial.iscsi.nasty")
-}
-
-/// Stable unit serial for a managed block volume: the same volume always
-/// gets the same serial, different volumes get different ones.
-fn derive_unit_serial(volume: &BlockVolumeId) -> String {
-    let name = format!("{}/{}", volume.filesystem_uuid, volume.subvolume_id);
-    Uuid::new_v5(&unit_serial_namespace(), name.as_bytes()).to_string()
-}
-
-/// Serial for a new LUN. A raw block device or file has no NASty identity
-/// to derive from, so it gets a random serial that is then stored.
-fn new_unit_serial(backing_volume: Option<&BlockVolumeId>) -> String {
-    match backing_volume {
-        Some(volume) => derive_unit_serial(volume),
-        None => Uuid::new_v4().to_string(),
-    }
+/// Serial for a new LUN: a random UUID, stored with the LUN.
+///
+/// It is deliberately not derived from `backing_volume`. bcachefs hands a
+/// deleted subvolume's ID to the next subvolume created, so a serial derived
+/// from `filesystem_uuid/subvolume_id` would give a new, empty volume the
+/// identity of a deleted one, and an initiator that remembers disks by WWN
+/// (multipath, ZFS device IDs, /dev/disk/by-id) would take one for the other.
+fn new_unit_serial() -> String {
+    Uuid::new_v4().to_string()
 }
 
 /// Give a LUN from older state a serial. Returns whether it changed.
@@ -120,7 +109,7 @@ fn ensure_unit_serial(lun: &mut Lun) -> bool {
     if lun.unit_serial.as_deref().is_some_and(|s| !s.is_empty()) {
         return false;
     }
-    lun.unit_serial = Some(new_unit_serial(lun.backing_volume.as_ref()));
+    lun.unit_serial = Some(new_unit_serial());
     true
 }
 
@@ -1018,7 +1007,7 @@ impl IscsiService {
 
         let hba_type = backstore_hba_type(&backstore_type);
         let hba_idx = next_hba_index(hba_type).await;
-        let unit_serial = new_unit_serial(req.backing_volume.as_ref());
+        let unit_serial = new_unit_serial();
         let writes = backstore_setup_writes(
             &backstore_type,
             &req.backstore_path,
@@ -2353,31 +2342,22 @@ mod tests {
     }
 
     #[test]
-    fn unit_serial_is_stable_per_volume_and_unique_across_volumes() {
-        let a = derive_unit_serial(&volume("pool-a", 7));
-        assert_eq!(a, derive_unit_serial(&volume("pool-a", 7)));
-        assert_ne!(a, derive_unit_serial(&volume("pool-a", 8)));
-        assert_ne!(a, derive_unit_serial(&volume("pool-b", 7)));
-        // The separator keeps (pool-1, 23) and (pool-12, 3) apart.
-        assert_ne!(
-            derive_unit_serial(&volume("pool-1", 23)),
-            derive_unit_serial(&volume("pool-12", 3))
-        );
+    fn new_unit_serial_is_a_fresh_random_uuid() {
+        let a = new_unit_serial();
+        assert_ne!(a, new_unit_serial());
         // A UUID string: well inside LIO's 254-byte VPD serial limit.
-        assert_eq!(Uuid::parse_str(&a).unwrap().get_version_num(), 5);
+        assert_eq!(Uuid::parse_str(&a).unwrap().get_version_num(), 4);
     }
 
     #[test]
-    fn new_unit_serial_derives_for_volumes_and_randomizes_raw_devices() {
-        let identity = volume("pool", 3);
-        assert_eq!(
-            new_unit_serial(Some(&identity)),
-            derive_unit_serial(&identity)
-        );
-        let raw_a = new_unit_serial(None);
-        let raw_b = new_unit_serial(None);
-        assert_ne!(raw_a, raw_b);
-        assert_eq!(Uuid::parse_str(&raw_a).unwrap().get_version_num(), 4);
+    fn reused_subvolume_id_gets_a_new_serial() {
+        // bcachefs reuses a deleted subvolume's ID: the LUN for the new volume
+        // must not inherit the old LUN's serial (and so its WWN).
+        let mut old = lun(0, "/dev/loop5", Some(volume("pool", 8)));
+        let mut new = lun(0, "/dev/loop5", Some(volume("pool", 8)));
+        assert!(ensure_unit_serial(&mut old));
+        assert!(ensure_unit_serial(&mut new));
+        assert_ne!(old.unit_serial, new.unit_serial);
     }
 
     #[test]
@@ -2385,8 +2365,10 @@ mod tests {
         let identity = volume("pool", 3);
         let mut managed = lun(0, "/dev/loop0", Some(identity.clone()));
         assert!(ensure_unit_serial(&mut managed));
-        assert_eq!(managed.unit_serial, Some(derive_unit_serial(&identity)));
+        let first = managed.unit_serial.clone();
+        assert!(first.is_some());
         assert!(!ensure_unit_serial(&mut managed));
+        assert_eq!(managed.unit_serial, first);
 
         let mut raw = lun(1, "/dev/sdb", None);
         assert!(ensure_unit_serial(&mut raw));
