@@ -1693,6 +1693,8 @@ mod tests {
             enabled: true,
             backing_volume: identity,
             backing_volume_unresolved: false,
+            uuid: None,
+            nguid: None,
         }
     }
 
