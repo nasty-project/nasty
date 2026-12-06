@@ -105,12 +105,75 @@ fn new_unit_serial() -> String {
 }
 
 /// Give a LUN from older state a serial. Returns whether it changed.
-fn ensure_unit_serial(lun: &mut Lun) -> bool {
+///
+/// `existing` is the identity the LUN already presents, if any (see
+/// [`existing_unit_serial`]); keeping it makes the upgrade invisible to
+/// initiators that remember disks by WWN. Only a LUN with no serial anywhere
+/// gets a new one.
+fn ensure_unit_serial(lun: &mut Lun, existing: Option<String>) -> bool {
     if lun.unit_serial.as_deref().is_some_and(|s| !s.is_empty()) {
         return false;
     }
-    lun.unit_serial = Some(new_unit_serial());
+    lun.unit_serial = Some(existing.unwrap_or_else(new_unit_serial));
     true
+}
+
+const VPD_UNIT_SERIAL_PREFIX: &str = "T10 VPD Unit Serial Number:";
+
+/// The serial in a configfs `wwn/vpd_unit_serial` read, without LIO's label.
+fn parse_vpd_unit_serial(text: &str) -> Option<String> {
+    let value = text.trim();
+    let value = value
+        .strip_prefix(VPD_UNIT_SERIAL_PREFIX)
+        .unwrap_or(value)
+        .trim();
+    (!value.is_empty()).then(|| value.to_string())
+}
+
+/// The serial a legacy LUN already has: the live one in configfs first, then
+/// a non-empty `wwn` that saveconfig persisted for its backstore.
+fn existing_unit_serial(live: Option<String>, saved: Option<&String>) -> Option<String> {
+    live.or_else(|| {
+        saved
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.trim().to_string())
+    })
+}
+
+/// The unit serial LIO is presenting for this LUN's backstore right now.
+async fn live_unit_serial(lun: &Lun) -> Option<String> {
+    let hba_type = backstore_hba_type(&lun.backstore_type);
+    let hba_idx = find_backstore_hba(hba_type, &lun.backstore_name).await?;
+    let path = format!(
+        "{CORE_BASE}/{hba_type}_{hba_idx}/{}/wwn/vpd_unit_serial",
+        lun.backstore_name
+    );
+    let text = tokio::fs::read_to_string(path).await.ok()?;
+    parse_vpd_unit_serial(&text)
+}
+
+/// Backstore name → non-empty `wwn` from a saveconfig.json document.
+fn saved_unit_serials(json: &serde_json::Value) -> std::collections::HashMap<String, String> {
+    json.get("storage_objects")
+        .and_then(|v| v.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|obj| {
+            let name = obj.get("name")?.as_str()?;
+            let wwn = obj.get("wwn")?.as_str()?.trim();
+            (!wwn.is_empty()).then(|| (name.to_string(), wwn.to_string()))
+        })
+        .collect()
+}
+
+/// Best effort: saveconfig's serials, or none if it is missing or unreadable.
+async fn load_saved_unit_serials() -> std::collections::HashMap<String, String> {
+    let Ok(text) = tokio::fs::read_to_string(SAVECONFIG).await else {
+        return std::collections::HashMap::new();
+    };
+    serde_json::from_str(&text)
+        .map(|json| saved_unit_serials(&json))
+        .unwrap_or_default()
 }
 
 /// Ordered attribute writes that configure a new backstore, relative to its
@@ -513,12 +576,22 @@ impl IscsiService {
         let mut serials = std::collections::HashMap::new();
         let mut safe_to_restore = true;
         let mut any_changed = false;
+        let saved_serials = load_saved_unit_serials().await;
         for target in &mut targets {
             let (mut changed, target_safe, target_patches) = remap_target(target, mappings);
             // LUNs created before unit serials existed. Without one in
             // saveconfig, LIO's restore invents a random serial each boot.
+            // Keep the serial such a LUN already presents (live, or persisted
+            // by an earlier saveconfig) so its WWN does not change on upgrade.
             for lun in &mut target.luns {
-                changed |= ensure_unit_serial(lun);
+                if lun.unit_serial.as_deref().is_some_and(|s| !s.is_empty()) {
+                    continue;
+                }
+                let existing = existing_unit_serial(
+                    live_unit_serial(lun).await,
+                    saved_serials.get(&lun.backstore_name),
+                );
+                changed |= ensure_unit_serial(lun, existing);
             }
             any_changed |= changed;
             let persisted = if changed {
@@ -2355,8 +2428,8 @@ mod tests {
         // must not inherit the old LUN's serial (and so its WWN).
         let mut old = lun(0, "/dev/loop5", Some(volume("pool", 8)));
         let mut new = lun(0, "/dev/loop5", Some(volume("pool", 8)));
-        assert!(ensure_unit_serial(&mut old));
-        assert!(ensure_unit_serial(&mut new));
+        assert!(ensure_unit_serial(&mut old, None));
+        assert!(ensure_unit_serial(&mut new, None));
         assert_ne!(old.unit_serial, new.unit_serial);
     }
 
@@ -2364,27 +2437,88 @@ mod tests {
     fn ensure_unit_serial_fills_legacy_luns_once() {
         let identity = volume("pool", 3);
         let mut managed = lun(0, "/dev/loop0", Some(identity.clone()));
-        assert!(ensure_unit_serial(&mut managed));
+        assert!(ensure_unit_serial(&mut managed, None));
         let first = managed.unit_serial.clone();
         assert!(first.is_some());
-        assert!(!ensure_unit_serial(&mut managed));
+        assert!(!ensure_unit_serial(&mut managed, None));
         assert_eq!(managed.unit_serial, first);
 
         let mut raw = lun(1, "/dev/sdb", None);
-        assert!(ensure_unit_serial(&mut raw));
+        assert!(ensure_unit_serial(&mut raw, None));
         let first = raw.unit_serial.clone();
-        assert!(!ensure_unit_serial(&mut raw));
+        assert!(!ensure_unit_serial(&mut raw, None));
         assert_eq!(raw.unit_serial, first);
 
-        // A stored serial is never re-derived, even once an identity is known.
+        // A stored serial is never replaced, not even by an existing one.
         let mut stored = lun(2, "/dev/loop2", Some(identity));
         stored.unit_serial = Some("kept".to_string());
-        assert!(!ensure_unit_serial(&mut stored));
+        assert!(!ensure_unit_serial(&mut stored, Some("live".to_string())));
         assert_eq!(stored.unit_serial.as_deref(), Some("kept"));
 
         let mut blank = lun(3, "/dev/loop3", None);
         blank.unit_serial = Some(String::new());
-        assert!(ensure_unit_serial(&mut blank));
+        assert!(ensure_unit_serial(&mut blank, None));
+    }
+
+    #[test]
+    fn legacy_lun_keeps_the_serial_it_already_presents() {
+        // A box that rebooted after creating its LUNs has LIO-generated
+        // serials; adopting them keeps every WWN unchanged across the upgrade.
+        let mut legacy = lun(0, "/dev/loop0", Some(volume("pool", 3)));
+        let live = "c7d1a0f2-2a5e-4b8a-9d57-0e6c41b0a9d3".to_string();
+        assert!(ensure_unit_serial(&mut legacy, Some(live.clone())));
+        assert_eq!(legacy.unit_serial.as_deref(), Some(live.as_str()));
+    }
+
+    #[test]
+    fn existing_serial_prefers_live_then_saveconfig() {
+        let saved = "from-saveconfig".to_string();
+        let blank = "  ".to_string();
+        assert_eq!(
+            existing_unit_serial(Some("live".to_string()), Some(&saved)).as_deref(),
+            Some("live")
+        );
+        assert_eq!(
+            existing_unit_serial(None, Some(&saved)).as_deref(),
+            Some("from-saveconfig")
+        );
+        assert_eq!(existing_unit_serial(None, Some(&blank)), None);
+        assert_eq!(existing_unit_serial(None, None), None);
+    }
+
+    #[test]
+    fn vpd_unit_serial_label_is_stripped() {
+        assert_eq!(
+            parse_vpd_unit_serial("T10 VPD Unit Serial Number: 6bf333b9-1b56-5b4a\n").as_deref(),
+            Some("6bf333b9-1b56-5b4a")
+        );
+        assert_eq!(
+            parse_vpd_unit_serial("T10 VPD Unit Serial Number: \n"),
+            None
+        );
+        assert_eq!(
+            parse_vpd_unit_serial("bare-serial").as_deref(),
+            Some("bare-serial")
+        );
+        assert_eq!(parse_vpd_unit_serial(""), None);
+    }
+
+    #[test]
+    fn saved_unit_serials_skip_empty_wwns() {
+        let json = serde_json::json!({
+            "storage_objects": [
+                {"name": "nasty_t_lun0", "wwn": "abc-123"},
+                {"name": "nasty_t_lun1", "wwn": ""},
+                {"name": "nasty_t_lun2"}
+            ]
+        });
+        let serials = saved_unit_serials(&json);
+        assert_eq!(serials.len(), 1);
+        assert_eq!(
+            serials.get("nasty_t_lun0").map(String::as_str),
+            Some("abc-123")
+        );
+        assert!(saved_unit_serials(&serde_json::json!({})).is_empty());
     }
 
     #[test]
