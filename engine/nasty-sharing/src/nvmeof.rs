@@ -71,9 +71,8 @@ pub struct Namespace {
     pub backing_volume_unresolved: bool,
     /// Namespace UUID (`device_uuid`). nvmet otherwise gives every namespace a
     /// random UUID when it is created, so a new one each boot, and
-    /// initiators and multipath identify the disk by it. Derived from
-    /// `backing_volume` when there is one, otherwise generated once; stored
-    /// either way. `None` only in state written before IDs existed.
+    /// initiators and multipath identify the disk by it. Generated once, at
+    /// random, and stored. `None` only in state written before IDs existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uuid: Option<String>,
     /// Namespace NGUID (`device_nguid`); the same value as `uuid` for new
@@ -84,25 +83,15 @@ pub struct Namespace {
     pub nguid: Option<String>,
 }
 
-/// Namespace for UUIDv5 IDs of NASty-managed block volumes.
-fn namespace_id_namespace() -> Uuid {
-    Uuid::new_v5(&Uuid::NAMESPACE_DNS, b"namespace-id.nvmeof.nasty")
-}
-
-/// Stable ID for a managed block volume: the same volume always gets the
-/// same ID, different volumes get different ones.
-fn derive_namespace_id(volume: &BlockVolumeId) -> String {
-    let name = format!("{}/{}", volume.filesystem_uuid, volume.subvolume_id);
-    Uuid::new_v5(&namespace_id_namespace(), name.as_bytes()).to_string()
-}
-
-/// ID for a new namespace. A raw block device has no NASty identity to
-/// derive from, so it gets a random ID that is then stored.
-fn new_namespace_id(backing_volume: Option<&BlockVolumeId>) -> String {
-    match backing_volume {
-        Some(volume) => derive_namespace_id(volume),
-        None => Uuid::new_v4().to_string(),
-    }
+/// ID for a new namespace: a random UUID, stored with the namespace.
+///
+/// It is deliberately not derived from `backing_volume`. bcachefs hands a
+/// deleted subvolume's ID to the next subvolume created, so an ID derived
+/// from `filesystem_uuid/subvolume_id` would give a new, empty volume the
+/// identity of a deleted one, and an initiator that remembers namespaces by
+/// UUID/NGUID (multipath, /dev/disk/by-id) would take one for the other.
+fn new_namespace_id() -> String {
+    Uuid::new_v4().to_string()
 }
 
 fn parse_live_id(value: Option<&str>) -> Option<String> {
@@ -115,7 +104,7 @@ fn parse_live_id(value: Option<&str>) -> Option<String> {
 /// Give a namespace from older state its IDs. A namespace that is live in
 /// configfs (an engine restart or upgrade without a reboot) keeps exactly
 /// the UUID and NGUID its initiators already see; otherwise both are
-/// derived or generated. Returns whether it changed.
+/// generated. Returns whether it changed.
 fn ensure_namespace_id(
     namespace: &mut Namespace,
     live_uuid: Option<&str>,
@@ -130,7 +119,7 @@ fn ensure_namespace_id(
             namespace.nguid = parse_live_id(live_nguid);
         }
         None => {
-            let id = new_namespace_id(namespace.backing_volume.as_ref());
+            let id = new_namespace_id();
             namespace.uuid = Some(id.clone());
             namespace.nguid = Some(id);
         }
@@ -995,7 +984,7 @@ impl NvmeofService {
 
         // Create namespace in configfs
         let ns_path = format!("{NVMET_BASE}/subsystems/{}/namespaces/{nsid}", subsys.nqn);
-        let id = new_namespace_id(req.backing_volume.as_ref());
+        let id = new_namespace_id();
         let namespace = Namespace {
             nsid,
             device_path: req.device_path,
@@ -1849,28 +1838,22 @@ mod tests {
     }
 
     #[test]
-    fn namespace_id_is_stable_per_volume_and_unique_across_volumes() {
-        let a = derive_namespace_id(&volume("pool-a", 7));
-        assert_eq!(a, derive_namespace_id(&volume("pool-a", 7)));
-        assert_ne!(a, derive_namespace_id(&volume("pool-a", 8)));
-        assert_ne!(a, derive_namespace_id(&volume("pool-b", 7)));
-        assert_ne!(
-            derive_namespace_id(&volume("pool-1", 23)),
-            derive_namespace_id(&volume("pool-12", 3))
-        );
-        assert_eq!(Uuid::parse_str(&a).unwrap().get_version_num(), 5);
+    fn new_namespace_id_is_a_fresh_random_uuid() {
+        let a = new_namespace_id();
+        assert_ne!(a, new_namespace_id());
+        assert_eq!(Uuid::parse_str(&a).unwrap().get_version_num(), 4);
     }
 
     #[test]
-    fn new_namespace_id_derives_for_volumes_and_randomizes_raw_devices() {
-        let identity = volume("pool", 3);
-        assert_eq!(
-            new_namespace_id(Some(&identity)),
-            derive_namespace_id(&identity)
-        );
-        let raw_a = new_namespace_id(None);
-        assert_ne!(raw_a, new_namespace_id(None));
-        assert_eq!(Uuid::parse_str(&raw_a).unwrap().get_version_num(), 4);
+    fn reused_subvolume_id_gets_a_new_namespace_id() {
+        // bcachefs reuses a deleted subvolume's ID: a namespace for the new
+        // volume must not inherit the old namespace's UUID/NGUID.
+        let mut old = namespace(1, "/dev/loop5", Some(volume("pool", 8)));
+        let mut new = namespace(1, "/dev/loop5", Some(volume("pool", 8)));
+        assert!(ensure_namespace_id(&mut old, None, None));
+        assert!(ensure_namespace_id(&mut new, None, None));
+        assert_ne!(old.uuid, new.uuid);
+        assert_ne!(old.nguid, new.nguid);
     }
 
     #[test]
@@ -1897,11 +1880,12 @@ mod tests {
         assert_eq!(ns.nguid.as_deref(), Some(nguid));
 
         // Not live (after a reboot), or nvmet reports a nil/garbage UUID:
-        // derive both from the volume.
+        // generate both, with the same value.
         for live in [None, Some(zero), Some("junk")] {
             let mut ns = namespace(1, "/dev/loop0", Some(identity.clone()));
             assert!(ensure_namespace_id(&mut ns, live, None));
-            assert_eq!(ns.uuid, Some(derive_namespace_id(&identity)));
+            let uuid = ns.uuid.as_deref().unwrap();
+            assert_eq!(Uuid::parse_str(uuid).unwrap().get_version_num(), 4);
             assert_eq!(ns.nguid, ns.uuid);
         }
 
