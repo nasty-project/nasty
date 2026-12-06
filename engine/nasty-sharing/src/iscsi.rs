@@ -640,6 +640,11 @@ impl IscsiService {
             }
         }
         let expected_targets = targets.iter().map(|target| target.iqn.clone()).collect();
+        // Missing ACL LUN mappings are only added to saveconfig.json here, not
+        // mapped live: with iSCSI enabled, engine start quiesces target.service
+        // (clearconfig) and restores it from this file (restoreconfig) right
+        // after, so they go live in the same start. A live map_acl_lun now
+        // would be cleared by that quiesce.
         let access = targets
             .iter()
             .map(|target| (target.iqn.clone(), target_access(target)))
