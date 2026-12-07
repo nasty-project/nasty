@@ -620,6 +620,20 @@ pub(super) async fn try_route(
                 ok(req, Vec::<nasty_system::DiskHealth>::new())
             }
         }
+        "system.disk.locate" => {
+            if let Some(denied) =
+                require_unscoped_mutation(req, session, "enclosure locate LEDs are host hardware")
+            {
+                return Some(denied);
+            }
+            match parse_params::<nasty_common::enclosure::LocateRequest>(req) {
+                Ok(p) => match locate_bay(p).await {
+                    Ok(()) => ok(req, "ok"),
+                    Err(e) => err(req, e),
+                },
+                Err(e) => invalid(req, e),
+            }
+        }
         "system.diagnostics.report" => {
             if !diagnostics_access(session) {
                 return Some(err(req, "Permission denied"));
@@ -1159,6 +1173,86 @@ fn system_inventory_access_error(method: &str, session: &Session) -> Option<&'st
     ((method == "system.status" && scoped)
         || (method == "system.operations.list" && session.owner.is_some()))
     .then_some("access denied: scoped credentials cannot read global system inventory")
+}
+
+/// Locate requests per bay, so a timer only turns off the LED it lit: a
+/// later request (another 30 seconds, or an explicit off) supersedes it.
+static LOCATE_GENERATIONS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<(String, String), u64>>,
+> = std::sync::LazyLock::new(Default::default);
+
+fn next_locate_generation(bay: &(String, String)) -> u64 {
+    let mut generations = LOCATE_GENERATIONS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let generation = generations.entry(bay.clone()).or_default();
+    *generation += 1;
+    *generation
+}
+
+fn is_current_locate(bay: &(String, String), generation: u64) -> bool {
+    LOCATE_GENERATIONS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(bay)
+        == Some(&generation)
+}
+
+/// Write the bay's sysfs `locate` attribute. The kernel turns that write
+/// into an SES diagnostic page sent to the enclosure, so it runs off the
+/// async workers.
+async fn write_locate(bay: (String, String), on: bool) -> Result<(), String> {
+    let (enclosure_id, component) = bay;
+    tokio::task::spawn_blocking(move || {
+        nasty_common::enclosure::set_locate(
+            std::path::Path::new(nasty_common::enclosure::SYSFS_ENCLOSURE_ROOT),
+            &enclosure_id,
+            &component,
+            on,
+        )
+    })
+    .await
+    .map_err(|e| format!("locate task failed: {e}"))?
+}
+
+async fn locate_bay(p: nasty_common::enclosure::LocateRequest) -> Result<(), String> {
+    let bay = (p.enclosure_id, p.component);
+    let generation = next_locate_generation(&bay);
+    let state = if p.enabled { "on" } else { "off" };
+    if let Err(e) = write_locate(bay.clone(), p.enabled).await {
+        tracing::warn!(
+            "locate LED {state} for enclosure {} bay {}: {e}",
+            bay.0,
+            bay.1
+        );
+        return Err(e);
+    }
+    tracing::info!("locate LED {state} for enclosure {} bay {}", bay.0, bay.1);
+    if p.enabled {
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(
+                nasty_common::enclosure::LOCATE_SECONDS,
+            ))
+            .await;
+            if !is_current_locate(&bay, generation) {
+                return;
+            }
+            match write_locate(bay.clone(), false).await {
+                Ok(()) => tracing::info!(
+                    "locate LED off after {}s for enclosure {} bay {}",
+                    nasty_common::enclosure::LOCATE_SECONDS,
+                    bay.0,
+                    bay.1
+                ),
+                Err(e) => tracing::warn!(
+                    "locate LED auto-off for enclosure {} bay {}: {e}",
+                    bay.0,
+                    bay.1
+                ),
+            }
+        });
+    }
+    Ok(())
 }
 
 fn diagnostics_access(session: &Session) -> bool {
@@ -2017,5 +2111,22 @@ mod operations_tests {
         assert!(r.next_run_at.is_none());
         assert!(r.schedule_error.is_none());
         assert_eq!(r.detail, "No evacuation in progress");
+    }
+}
+
+#[cfg(test)]
+mod locate_tests {
+    use super::{is_current_locate, next_locate_generation};
+
+    #[test]
+    fn a_later_locate_request_supersedes_the_earlier_timer() {
+        let bay = ("0:0:8:0".to_string(), "Slot-locate-test".to_string());
+        let first = next_locate_generation(&bay);
+        assert!(is_current_locate(&bay, first));
+        let second = next_locate_generation(&bay);
+        assert!(!is_current_locate(&bay, first));
+        assert!(is_current_locate(&bay, second));
+        let other = ("0:0:8:0".to_string(), "Slot-other-test".to_string());
+        assert!(!is_current_locate(&other, second));
     }
 }

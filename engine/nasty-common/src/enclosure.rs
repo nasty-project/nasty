@@ -29,6 +29,22 @@ use std::path::Path;
 /// Where the kernel publishes enclosures.
 pub const SYSFS_ENCLOSURE_ROOT: &str = "/sys/class/enclosure";
 
+/// How long `system.disk.locate` keeps a locate LED lit before the engine
+/// turns it off again, so an LED nobody remembers to stop does not blink
+/// for days.
+pub const LOCATE_SECONDS: u64 = 30;
+
+/// Parameters of `system.disk.locate`: the bay as `DiskHealth` reports it.
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+pub struct LocateRequest {
+    /// `DiskHealth.enclosure_id`, e.g. `0:0:8:0`.
+    pub enclosure_id: String,
+    /// `DiskHealth.enclosure_component`, e.g. `Slot05`.
+    pub component: String,
+    /// `true` lights the locate LED for 30 seconds; `false` turns it off now.
+    pub enabled: bool,
+}
+
 /// The enclosure bay a block device sits in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnclosureSlot {
