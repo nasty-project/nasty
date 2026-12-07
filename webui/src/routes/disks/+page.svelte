@@ -37,6 +37,7 @@
 
 	onDestroy(() => {
 		if (pollInterval) clearInterval(pollInterval);
+		for (const timer of Object.values(locateTimers)) clearInterval(timer);
 	});
 
 	async function loadBlockDevices() {
@@ -258,6 +259,58 @@
 		return d.transport ? `${d.device} [${d.transport}]` : d.device;
 	}
 
+	// SES enclosure bay (#374), e.g. "Enc 0:0:8:0 · Slot 5". Falls back to
+	// the bay's sysfs name when the enclosure reports no slot number.
+	function bayLabel(d: DiskHealth): string | null {
+		if (!d.enclosure_id) return null;
+		const bay = d.slot_number != null ? `Slot ${d.slot_number}` : (d.enclosure_component ?? '?');
+		return `Enc ${d.enclosure_id} · ${bay}`;
+	}
+
+	// Seconds left on each drive's locate LED, keyed by diskKey. The engine
+	// turns the LED off by itself after 30 s; this only drives the button.
+	const LOCATE_SECONDS = 30;
+	let locating = $state<Record<string, number>>({});
+	const locateTimers: Record<string, ReturnType<typeof setInterval>> = {};
+
+	function stopLocateCountdown(key: string) {
+		clearInterval(locateTimers[key]);
+		delete locateTimers[key];
+		delete locating[key];
+	}
+
+	async function locate(disk: DiskHealth, enabled: boolean) {
+		if (!disk.enclosure_id || !disk.enclosure_component) return;
+		const key = diskKey(disk);
+		const done = await withToast(
+			() =>
+				client.call('system.disk.locate', {
+					enclosure_id: disk.enclosure_id,
+					component: disk.enclosure_component,
+					enabled
+				}),
+			enabled ? `Locate LED blinking on ${bayLabel(disk)} for ${LOCATE_SECONDS}s` : 'Locate LED off'
+		);
+		if (done === undefined) return;
+		stopLocateCountdown(key);
+		if (!enabled) return;
+		locating[key] = LOCATE_SECONDS;
+		locateTimers[key] = setInterval(() => {
+			locating[key] -= 1;
+			if (locating[key] <= 0) stopLocateCountdown(key);
+		}, 1000);
+	}
+
+	// Within a controller, drives in an enclosure come first, in bay order.
+	function byBay(a: DiskHealth, b: DiskHealth): number {
+		if (!a.enclosure_id || !b.enclosure_id) return Number(!a.enclosure_id) - Number(!b.enclosure_id);
+		return (
+			a.enclosure_id.localeCompare(b.enclosure_id) ||
+			(a.slot_number ?? Infinity) - (b.slot_number ?? Infinity) ||
+			(a.enclosure_component ?? '').localeCompare(b.enclosure_component ?? '', undefined, { numeric: true })
+		);
+	}
+
 	// Group disks by controller for Topology tab
 	interface ControllerGroup {
 		pci: string;
@@ -279,6 +332,7 @@
 			}
 			groups.get(pci)!.disks.push(disk);
 		}
+		for (const group of groups.values()) group.disks.sort(byBay);
 		// Sort groups: known controllers first, then by PCI address
 		return [...groups.values()].sort((a, b) => a.pci.localeCompare(b.pci));
 	}
@@ -496,8 +550,22 @@
 								{#if disk.ata_port}
 									<span class="rounded bg-muted px-1.5 py-0.5 text-xs font-mono text-muted-foreground">{disk.ata_port}</span>
 								{/if}
+								{#if bayLabel(disk)}
+									<span class="rounded bg-muted px-1.5 py-0.5 text-xs font-mono text-muted-foreground" title="SES enclosure bay ({disk.enclosure_component})">{bayLabel(disk)}</span>
+								{/if}
 								<span class="text-sm text-muted-foreground">{disk.model}</span>
 							</div>
+							{#if hasRootAccess && disk.enclosure_id && disk.enclosure_component}
+								{#if locating[key]}
+									<Button variant="secondary" size="xs" onclick={() => locate(disk, false)} title="Turn the bay's locate LED off">
+										Stop identify ({locating[key]}s)
+									</Button>
+								{:else}
+									<Button variant="secondary" size="xs" onclick={() => locate(disk, true)} title="Blink the bay's locate LED for {LOCATE_SECONDS} seconds">
+										Identify
+									</Button>
+								{/if}
+							{/if}
 							<Button variant="secondary" size="xs" onclick={() => expandedDisk = expandedDisk === key ? null : key}>
 								{expandedDisk === key ? 'Hide' : 'Details'}
 							</Button>
@@ -847,6 +915,7 @@
 				{@const linkMbps = link ? pcieTotalMbps(link) : null}
 				{@const linkDowngraded = link ? pcieLinkDowngraded(link) : false}
 				{@const chipsetIntegrated = !link && group.pci !== 'unknown'}
+				{@const hasBays = group.disks.some((d) => d.enclosure_id)}
 				<div class="mb-6">
 					<div class="mb-3 flex items-baseline gap-3">
 						<h3 class="text-sm font-semibold text-foreground">{group.name}</h3>
@@ -872,7 +941,7 @@
 					<table class="w-full text-sm">
 						<thead>
 							<tr>
-								<th class="border-b-2 border-border p-3 text-left text-xs uppercase text-muted-foreground">Port</th>
+								<th class="border-b-2 border-border p-3 text-left text-xs uppercase text-muted-foreground">{hasBays ? 'Bay / Port' : 'Port'}</th>
 								<th class="border-b-2 border-border p-3 text-left text-xs uppercase text-muted-foreground">Device</th>
 								<th class="border-b-2 border-border p-3 text-left text-xs uppercase text-muted-foreground">Model</th>
 								<th class="border-b-2 border-border p-3 text-left text-xs uppercase text-muted-foreground">Serial</th>
@@ -884,7 +953,7 @@
 						<tbody>
 							{#each group.disks as disk (diskKey(disk))}
 								<tr class="border-b border-border">
-									<td class="p-3 font-mono text-sm font-semibold">{disk.ata_port ?? '—'}</td>
+									<td class="p-3 font-mono text-sm font-semibold">{bayLabel(disk) ?? disk.ata_port ?? '—'}</td>
 									<td class="p-3 font-mono text-sm">{diskLabel(disk)}</td>
 									<td class="p-3 text-sm">{disk.model}</td>
 									<td class="p-3 font-mono text-xs text-muted-foreground">{disk.serial}</td>
