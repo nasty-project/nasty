@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 400" width="800" height="400" role="img">
-  <title>Stars per repository on 2026-12-06: nasty with 456 stars</title>
+  <title>Stars per repository on 2026-12-07: nasty with 457 stars</title>
   <style>
     @media (prefers-reduced-motion: no-preference) {
       @keyframes drawLine {
@@ -10,8 +10,8 @@
         100% { opacity: 1; }
       }
       .data-line-0 {
-        stroke-dasharray: 1173;
-        stroke-dashoffset: 1173;
+        stroke-dasharray: 1174;
+        stroke-dashoffset: 1174;
         animation: drawLine 2s ease-out forwards;
       }
       .data-point {
@@ -41,16 +41,16 @@
   <g class="grid">
     <line x1="60" y1="350" x2="770" y2="350" class="chart-grid" stroke-opacity="0.3" />
     <text x="778" y="354" text-anchor="start" class="chart-muted" font-size="11" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">0</text>
-    <line x1="60" y1="290.2390438247012" x2="770" y2="290.2390438247012" class="chart-grid" stroke-opacity="0.3" />
-    <text x="778" y="294.2390438247012" text-anchor="start" class="chart-muted" font-size="11" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">100</text>
-    <line x1="60" y1="230.4780876494024" x2="770" y2="230.4780876494024" class="chart-grid" stroke-opacity="0.3" />
-    <text x="778" y="234.4780876494024" text-anchor="start" class="chart-muted" font-size="11" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">200</text>
-    <line x1="60" y1="170.71713147410358" x2="770" y2="170.71713147410358" class="chart-grid" stroke-opacity="0.3" />
-    <text x="778" y="174.71713147410358" text-anchor="start" class="chart-muted" font-size="11" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">300</text>
-    <line x1="60" y1="110.9561752988048" x2="770" y2="110.9561752988048" class="chart-grid" stroke-opacity="0.3" />
-    <text x="778" y="114.9561752988048" text-anchor="start" class="chart-muted" font-size="11" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">400</text>
-    <line x1="60" y1="51.19521912350598" x2="770" y2="51.19521912350598" class="chart-grid" stroke-opacity="0.3" />
-    <text x="778" y="55.19521912350598" text-anchor="start" class="chart-muted" font-size="11" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">500</text>
+    <line x1="60" y1="290.35785288270375" x2="770" y2="290.35785288270375" class="chart-grid" stroke-opacity="0.3" />
+    <text x="778" y="294.35785288270375" text-anchor="start" class="chart-muted" font-size="11" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">100</text>
+    <line x1="60" y1="230.71570576540756" x2="770" y2="230.71570576540756" class="chart-grid" stroke-opacity="0.3" />
+    <text x="778" y="234.71570576540756" text-anchor="start" class="chart-muted" font-size="11" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">200</text>
+    <line x1="60" y1="171.07355864811134" x2="770" y2="171.07355864811134" class="chart-grid" stroke-opacity="0.3" />
+    <text x="778" y="175.07355864811134" text-anchor="start" class="chart-muted" font-size="11" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">300</text>
+    <line x1="60" y1="111.4314115308151" x2="770" y2="111.4314115308151" class="chart-grid" stroke-opacity="0.3" />
+    <text x="778" y="115.4314115308151" text-anchor="start" class="chart-muted" font-size="11" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">400</text>
+    <line x1="60" y1="51.78926441351888" x2="770" y2="51.78926441351888" class="chart-grid" stroke-opacity="0.3" />
+    <text x="778" y="55.78926441351888" text-anchor="start" class="chart-muted" font-size="11" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">500</text>
   </g>
   <g class="milestones">
     
@@ -58,51 +58,51 @@
   <g class="x-axis">
     <text x="60" y="370" text-anchor="middle" class="chart-muted" font-size="11" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">Apr 1</text>
     <text x="133.44827586206895" y="370" text-anchor="middle" class="chart-muted" font-size="11" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">Apr 27</text>
-    <text x="206.89655172413794" y="370" text-anchor="middle" class="chart-muted" font-size="11" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">May 22</text>
+    <text x="206.89655172413794" y="370" text-anchor="middle" class="chart-muted" font-size="11" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">May 23</text>
     <text x="280.34482758620686" y="370" text-anchor="middle" class="chart-muted" font-size="11" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">Jun 17</text>
     <text x="353.7931034482759" y="370" text-anchor="middle" class="chart-muted" font-size="11" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">Jul 13</text>
     <text x="427.2413793103448" y="370" text-anchor="middle" class="chart-muted" font-size="11" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">Aug 8</text>
-    <text x="500.6896551724138" y="370" text-anchor="middle" class="chart-muted" font-size="11" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">Sep 2</text>
-    <text x="574.1379310344828" y="370" text-anchor="middle" class="chart-muted" font-size="11" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">Sep 28</text>
-    <text x="647.5862068965517" y="370" text-anchor="middle" class="chart-muted" font-size="11" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">Oct 24</text>
-    <text x="721.0344827586207" y="370" text-anchor="middle" class="chart-muted" font-size="11" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">Nov 19</text>
-    <text x="770" y="370" text-anchor="middle" class="chart-muted" font-size="11" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">Dec 6</text>
+    <text x="500.6896551724138" y="370" text-anchor="middle" class="chart-muted" font-size="11" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">Sep 3</text>
+    <text x="574.1379310344828" y="370" text-anchor="middle" class="chart-muted" font-size="11" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">Sep 29</text>
+    <text x="647.5862068965517" y="370" text-anchor="middle" class="chart-muted" font-size="11" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">Oct 25</text>
+    <text x="721.0344827586207" y="370" text-anchor="middle" class="chart-muted" font-size="11" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">Nov 20</text>
+    <text x="770" y="370" text-anchor="middle" class="chart-muted" font-size="11" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">Dec 7</text>
   </g>
   <line x1="770" y1="50" x2="770" y2="350" class="chart-axis" stroke-width="1" />
   <line x1="60" y1="350" x2="770" y2="350" class="chart-axis" stroke-width="1" />
   
-  <path d="M60,349.40239043824704 C68.16091954022988,343.62549800796813 76.32183908045977,337.5498007968128 84.48275862068965,332.0717131474104 C92.64367816091954,326.59362549800795 100.80459770114942,321.2151394422311 108.9655172413793,316.53386454183266 C117.12643678160919,311.85258964143424 125.28735632183907,307.76892430278883 133.44827586206895,303.9840637450199 C141.60919540229884,300.199203187251 149.77011494252872,297.1115537848605 157.9310344827586,293.8247011952191 C166.0919540229885,290.53784860557766 174.2528735632184,292.4302788844622 182.41379310344828,284.26294820717135 C190.57471264367817,276.09561752988054 198.73563218390805,256.1752988047809 206.89655172413794,244.8207171314741 C215.05747126436782,233.46613545816734 223.2183908045977,222.41035856573706 231.3793103448276,216.13545816733068 C239.54022988505747,209.8605577689243 247.70114942528735,210.5577689243028 255.86206896551724,207.17131474103584 C264.0229885057471,203.78486055776892 272.183908045977,198.7051792828685 280.34482758620686,195.81673306772907 C288.50574712643675,192.92828685258962 296.6666666666667,191.63346613545818 304.82758620689657,189.8406374501992 C312.98850574712645,188.04780876494024 321.14942528735634,186.9521912350598 329.3103448275862,185.05976095617532 C337.4712643678161,183.16733067729086 345.632183908046,181.07569721115536 353.7931034482759,178.4860557768924 C361.95402298850576,175.89641434262947 370.11494252873564,171.81274900398404 378.2758620689655,169.5219123505976 C386.4367816091954,167.23107569721117 394.5977011494253,166.4342629482072 402.7586206896552,164.74103585657372 C410.91954022988506,163.04780876494024 419.08045977011494,161.15537848605578 427.2413793103448,159.3625498007968 C435.4022988505747,157.56972111553785 443.5632183908046,156.27490039840637 451.7241379310345,153.98406374501994 C459.88505747126436,151.6932270916335 468.04597701149424,148.10756972111557 476.2068965517241,145.61752988047812 C484.367816091954,143.12749003984067 492.5287356321839,141.23505976095618 500.6896551724138,139.0438247011952 C508.85057471264366,136.85258964143424 517.0114942528736,135.5577689243028 525.1724137931035,132.47011952191235 C533.3333333333334,129.3824701195219 541.4942528735633,123.70517928286853 549.6551724137931,120.5179282868526 C557.816091954023,117.33067729083666 565.9770114942529,115.13944223107572 574.1379310344828,113.34661354581675 C582.2988505747127,111.55378486055778 590.4597701149426,110.9561752988048 598.6206896551724,109.76095617529882 C606.7816091954023,108.56573705179284 614.9425287356322,107.47011952191232 623.1034482758621,106.17529880478085 C631.264367816092,104.88047808764938 639.4252873563219,103.28685258964143 647.5862068965517,101.99203187250995 C655.7471264367816,100.69721115537848 663.9080459770115,99.601593625498 672.0689655172414,98.40637450199202 C680.2298850574713,97.21115537848604 688.3908045977012,96.21513944223105 696.551724137931,94.82071713147408 C704.7126436781609,93.42629482071712 712.8735632183908,92.03187250996015 721.0344827586207,90.0398406374502 C729.1954022988506,88.04780876494024 737.3563218390805,84.96015936254979 745.5172413793103,82.86852589641433 C753.6781609195402,80.77689243027886 761.8390804597701,79.2828685258964 770,77.49003984063745" fill="none" stroke="#dfb317" stroke-width="2.5" class="data-line-0" />
+  <path d="M60,349.40357852882704 C68.16091954022988,343.63817097415506 76.32183908045977,337.5745526838966 84.48275862068965,332.10735586481115 C92.64367816091954,326.6401590457257 100.80459770114942,321.272365805169 108.9655172413793,316.6003976143141 C117.12643678160919,311.9284294234592 125.28735632183907,307.8528827037773 133.44827586206895,304.0755467196819 C141.60919540229884,300.29821073558645 149.77011494252872,297.2166998011929 157.9310344827586,293.93638170974157 C166.0919540229885,290.65606361829026 174.2528735632184,292.74353876739565 182.41379310344828,284.39363817097416 C190.57471264367817,276.04373757455267 198.73563218390805,255.26838966202786 206.89655172413794,243.83697813121273 C215.05747126436782,232.4055666003976 223.2183908045977,221.96819085487076 231.3793103448276,215.8051689860835 C239.54022988505747,209.64214711729622 247.70114942528735,210.13916500994037 255.86206896551724,206.85884691848906 C264.0229885057471,203.5785288270378 272.183908045977,199.00596421471172 280.34482758620686,196.12326043737573 C288.50574712643675,193.24055666003974 296.6666666666667,191.35188866799206 304.82758620689657,189.56262425447318 C312.98850574712645,187.7733598409543 321.14942528735634,187.1769383697813 329.3103448275862,185.38767395626243 C337.4712643678161,183.59840954274355 345.632183908046,181.41153081510936 353.7931034482759,178.82703777335985 C361.95402298850576,176.24254473161034 370.11494252873564,172.16699801192843 378.2758620689655,169.8807157057654 C386.4367816091954,167.59443339960237 394.5977011494253,166.79920477137176 402.7586206896552,165.10934393638172 C410.91954022988506,163.41948310139168 419.08045977011494,161.53081510934393 427.2413793103448,159.74155069582505 C435.4022988505747,157.95228628230618 443.5632183908046,156.66003976143142 451.7241379310345,154.3737574552684 C459.88505747126436,152.08747514910536 468.04597701149424,148.6083499005964 476.2068965517241,146.0238568588469 C484.367816091954,143.4393638170974 492.5287356321839,141.1530815109344 500.6896551724138,138.86679920477138 C508.85057471264366,136.58051689860835 517.0114942528736,135.68588469184888 525.1724137931035,132.30616302186877 C533.3333333333334,128.92644135188866 541.4942528735633,121.6699801192843 549.6551724137931,118.58846918489067 C557.816091954023,115.50695825049704 565.9770114942529,115.30815109343938 574.1379310344828,113.81709741550696 C582.2988505747127,112.32604373757455 590.4597701149426,110.93439363817097 598.6206896551724,109.64214711729622 C606.7816091954023,108.34990059642146 614.9425287356322,107.45526838966204 623.1034482758621,106.06361829025846 C631.264367816092,104.67196819085488 639.4252873563219,102.48508946322066 647.5862068965517,101.29224652087473 C655.7471264367816,100.0994035785288 663.9080459770115,99.90059642147115 672.0689655172414,98.90656063618289 C680.2298850574713,97.91252485089463 688.3908045977012,96.91848906560637 696.551724137931,95.32803180914513 C704.7126436781609,93.7375745526839 712.8735632183908,91.45129224652088 721.0344827586207,89.3638170974155 C729.1954022988506,87.27634194831013 737.3563218390805,84.79125248508943 745.5172413793103,82.8031809145129 C753.6781609195402,80.81510934393636 761.8390804597701,79.22465208747514 770,77.43538767395626" fill="none" stroke="#dfb317" stroke-width="2.5" class="data-line-0" />
   <g class="points">
     
-    <circle cx="60" cy="349.40239043824704" r="4" fill="#dfb317" class="data-point" style="animation-delay: 1.50s" />
-    <circle cx="84.48275862068965" cy="332.0717131474104" r="4" fill="#dfb317" class="data-point" style="animation-delay: 1.55s" />
-    <circle cx="108.9655172413793" cy="316.53386454183266" r="4" fill="#dfb317" class="data-point" style="animation-delay: 1.60s" />
-    <circle cx="133.44827586206895" cy="303.9840637450199" r="4" fill="#dfb317" class="data-point" style="animation-delay: 1.65s" />
-    <circle cx="157.9310344827586" cy="293.8247011952191" r="4" fill="#dfb317" class="data-point" style="animation-delay: 1.70s" />
-    <circle cx="182.41379310344828" cy="284.26294820717135" r="4" fill="#dfb317" class="data-point" style="animation-delay: 1.75s" />
-    <circle cx="206.89655172413794" cy="244.8207171314741" r="4" fill="#dfb317" class="data-point" style="animation-delay: 1.80s" />
-    <circle cx="231.3793103448276" cy="216.13545816733068" r="4" fill="#dfb317" class="data-point" style="animation-delay: 1.85s" />
-    <circle cx="255.86206896551724" cy="207.17131474103584" r="4" fill="#dfb317" class="data-point" style="animation-delay: 1.90s" />
-    <circle cx="280.34482758620686" cy="195.81673306772907" r="4" fill="#dfb317" class="data-point" style="animation-delay: 1.95s" />
-    <circle cx="304.82758620689657" cy="189.8406374501992" r="4" fill="#dfb317" class="data-point" style="animation-delay: 2.00s" />
-    <circle cx="329.3103448275862" cy="185.05976095617532" r="4" fill="#dfb317" class="data-point" style="animation-delay: 2.05s" />
-    <circle cx="353.7931034482759" cy="178.4860557768924" r="4" fill="#dfb317" class="data-point" style="animation-delay: 2.10s" />
-    <circle cx="378.2758620689655" cy="169.5219123505976" r="4" fill="#dfb317" class="data-point" style="animation-delay: 2.15s" />
-    <circle cx="402.7586206896552" cy="164.74103585657372" r="4" fill="#dfb317" class="data-point" style="animation-delay: 2.20s" />
-    <circle cx="427.2413793103448" cy="159.3625498007968" r="4" fill="#dfb317" class="data-point" style="animation-delay: 2.25s" />
-    <circle cx="451.7241379310345" cy="153.98406374501994" r="4" fill="#dfb317" class="data-point" style="animation-delay: 2.30s" />
-    <circle cx="476.2068965517241" cy="145.61752988047812" r="4" fill="#dfb317" class="data-point" style="animation-delay: 2.35s" />
-    <circle cx="500.6896551724138" cy="139.0438247011952" r="4" fill="#dfb317" class="data-point" style="animation-delay: 2.40s" />
-    <circle cx="525.1724137931035" cy="132.47011952191235" r="4" fill="#dfb317" class="data-point" style="animation-delay: 2.45s" />
-    <circle cx="549.6551724137931" cy="120.5179282868526" r="4" fill="#dfb317" class="data-point" style="animation-delay: 2.50s" />
-    <circle cx="574.1379310344828" cy="113.34661354581675" r="4" fill="#dfb317" class="data-point" style="animation-delay: 2.55s" />
-    <circle cx="598.6206896551724" cy="109.76095617529882" r="4" fill="#dfb317" class="data-point" style="animation-delay: 2.60s" />
-    <circle cx="623.1034482758621" cy="106.17529880478085" r="4" fill="#dfb317" class="data-point" style="animation-delay: 2.65s" />
-    <circle cx="647.5862068965517" cy="101.99203187250995" r="4" fill="#dfb317" class="data-point" style="animation-delay: 2.70s" />
-    <circle cx="672.0689655172414" cy="98.40637450199202" r="4" fill="#dfb317" class="data-point" style="animation-delay: 2.75s" />
-    <circle cx="696.551724137931" cy="94.82071713147408" r="4" fill="#dfb317" class="data-point" style="animation-delay: 2.80s" />
-    <circle cx="721.0344827586207" cy="90.0398406374502" r="4" fill="#dfb317" class="data-point" style="animation-delay: 2.85s" />
-    <circle cx="745.5172413793103" cy="82.86852589641433" r="4" fill="#dfb317" class="data-point" style="animation-delay: 2.90s" />
-    <circle cx="770" cy="77.49003984063745" r="4" fill="#dfb317" class="data-point" style="animation-delay: 2.95s" />
+    <circle cx="60" cy="349.40357852882704" r="4" fill="#dfb317" class="data-point" style="animation-delay: 1.50s" />
+    <circle cx="84.48275862068965" cy="332.10735586481115" r="4" fill="#dfb317" class="data-point" style="animation-delay: 1.55s" />
+    <circle cx="108.9655172413793" cy="316.6003976143141" r="4" fill="#dfb317" class="data-point" style="animation-delay: 1.60s" />
+    <circle cx="133.44827586206895" cy="304.0755467196819" r="4" fill="#dfb317" class="data-point" style="animation-delay: 1.65s" />
+    <circle cx="157.9310344827586" cy="293.93638170974157" r="4" fill="#dfb317" class="data-point" style="animation-delay: 1.70s" />
+    <circle cx="182.41379310344828" cy="284.39363817097416" r="4" fill="#dfb317" class="data-point" style="animation-delay: 1.75s" />
+    <circle cx="206.89655172413794" cy="243.83697813121273" r="4" fill="#dfb317" class="data-point" style="animation-delay: 1.80s" />
+    <circle cx="231.3793103448276" cy="215.8051689860835" r="4" fill="#dfb317" class="data-point" style="animation-delay: 1.85s" />
+    <circle cx="255.86206896551724" cy="206.85884691848906" r="4" fill="#dfb317" class="data-point" style="animation-delay: 1.90s" />
+    <circle cx="280.34482758620686" cy="196.12326043737573" r="4" fill="#dfb317" class="data-point" style="animation-delay: 1.95s" />
+    <circle cx="304.82758620689657" cy="189.56262425447318" r="4" fill="#dfb317" class="data-point" style="animation-delay: 2.00s" />
+    <circle cx="329.3103448275862" cy="185.38767395626243" r="4" fill="#dfb317" class="data-point" style="animation-delay: 2.05s" />
+    <circle cx="353.7931034482759" cy="178.82703777335985" r="4" fill="#dfb317" class="data-point" style="animation-delay: 2.10s" />
+    <circle cx="378.2758620689655" cy="169.8807157057654" r="4" fill="#dfb317" class="data-point" style="animation-delay: 2.15s" />
+    <circle cx="402.7586206896552" cy="165.10934393638172" r="4" fill="#dfb317" class="data-point" style="animation-delay: 2.20s" />
+    <circle cx="427.2413793103448" cy="159.74155069582505" r="4" fill="#dfb317" class="data-point" style="animation-delay: 2.25s" />
+    <circle cx="451.7241379310345" cy="154.3737574552684" r="4" fill="#dfb317" class="data-point" style="animation-delay: 2.30s" />
+    <circle cx="476.2068965517241" cy="146.0238568588469" r="4" fill="#dfb317" class="data-point" style="animation-delay: 2.35s" />
+    <circle cx="500.6896551724138" cy="138.86679920477138" r="4" fill="#dfb317" class="data-point" style="animation-delay: 2.40s" />
+    <circle cx="525.1724137931035" cy="132.30616302186877" r="4" fill="#dfb317" class="data-point" style="animation-delay: 2.45s" />
+    <circle cx="549.6551724137931" cy="118.58846918489067" r="4" fill="#dfb317" class="data-point" style="animation-delay: 2.50s" />
+    <circle cx="574.1379310344828" cy="113.81709741550696" r="4" fill="#dfb317" class="data-point" style="animation-delay: 2.55s" />
+    <circle cx="598.6206896551724" cy="109.64214711729622" r="4" fill="#dfb317" class="data-point" style="animation-delay: 2.60s" />
+    <circle cx="623.1034482758621" cy="106.06361829025846" r="4" fill="#dfb317" class="data-point" style="animation-delay: 2.65s" />
+    <circle cx="647.5862068965517" cy="101.29224652087473" r="4" fill="#dfb317" class="data-point" style="animation-delay: 2.70s" />
+    <circle cx="672.0689655172414" cy="98.90656063618289" r="4" fill="#dfb317" class="data-point" style="animation-delay: 2.75s" />
+    <circle cx="696.551724137931" cy="95.32803180914513" r="4" fill="#dfb317" class="data-point" style="animation-delay: 2.80s" />
+    <circle cx="721.0344827586207" cy="89.3638170974155" r="4" fill="#dfb317" class="data-point" style="animation-delay: 2.85s" />
+    <circle cx="745.5172413793103" cy="82.8031809145129" r="4" fill="#dfb317" class="data-point" style="animation-delay: 2.90s" />
+    <circle cx="770" cy="77.43538767395626" r="4" fill="#dfb317" class="data-point" style="animation-delay: 2.95s" />
   </g>
 </svg>
