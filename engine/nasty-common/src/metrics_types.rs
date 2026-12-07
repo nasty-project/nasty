@@ -112,6 +112,21 @@ pub struct DiskHealth {
     /// PCI address of the SATA/NVMe controller (e.g. `03:00.0`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub controller_pci: Option<String>,
+    /// SES enclosure holding the drive: its directory under
+    /// `/sys/class/enclosure`, the SES device's SCSI address (e.g.
+    /// `0:0:8:0`). `None` when the drive is not in an SES-capable
+    /// enclosure (motherboard SATA, NVMe, USB, VMs) or sits behind a RAID
+    /// controller that hides SES from the OS.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enclosure_id: Option<String>,
+    /// The enclosure component (bay) the drive sits in, as named in sysfs
+    /// (e.g. `Slot01`, `Disk 5`). With `enclosure_id` it addresses the
+    /// bay for `system.disk.locate`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enclosure_component: Option<String>,
+    /// Physical slot number the enclosure reports for that bay.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slot_number: Option<u32>,
     /// Human-readable controller name (e.g. `ASMedia ASM1166`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub controller_name: Option<String>,

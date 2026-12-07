@@ -760,11 +760,40 @@ pub async fn disk_health(cache: &mut DiskPollCache) -> Vec<DiskHealth> {
         results.push(build_disk_health_unreachable(disk));
     }
     drop_tunneled_duplicates(&mut results);
+    attach_enclosure_slots(
+        &mut results,
+        &nasty_common::enclosure::enclosure_slots(std::path::Path::new(
+            nasty_common::enclosure::SYSFS_ENCLOSURE_ROOT,
+        )),
+    );
     cache.last = results
         .iter()
         .map(|d| ((d.device.clone(), d.transport.clone()), d.clone()))
         .collect();
     results
+}
+
+/// Record the SES enclosure bay (#374) of every drive that sits in one.
+/// Only block devices map to a bay: a RAID-tunneled endpoint
+/// (`/dev/bus/N -d megaraid,N`) names the controller, not a drive. Always
+/// overwrites, so a drive moved between bays or a spun-down drive's cached
+/// report still shows where it is now.
+fn attach_enclosure_slots(
+    results: &mut [DiskHealth],
+    slots: &std::collections::HashMap<String, nasty_common::enclosure::EnclosureSlot>,
+) {
+    for disk in results {
+        let slot = if disk.transport.is_none() {
+            disk.device
+                .strip_prefix("/dev/")
+                .and_then(|name| slots.get(name))
+        } else {
+            None
+        };
+        disk.enclosure_id = slot.map(|s| s.enclosure_id.clone());
+        disk.enclosure_component = slot.map(|s| s.component.clone());
+        disk.slot_number = slot.and_then(|s| s.slot);
+    }
 }
 
 /// A RAID controller in JBOD mode exposes each drive as a plain block
@@ -990,6 +1019,9 @@ async fn build_disk_health(
         transport: endpoint.transport.clone(),
         ata_port,
         controller_pci,
+        enclosure_id: None,
+        enclosure_component: None,
+        slot_number: None,
         controller_name,
         pcie_link,
         // smartctl's strings are usually more accurate than lsblk's
@@ -1053,6 +1085,9 @@ fn build_disk_health_unreachable_for_endpoint(
         transport: endpoint.transport.clone(),
         ata_port,
         controller_pci,
+        enclosure_id: None,
+        enclosure_component: None,
+        slot_number: None,
         controller_name,
         pcie_link,
         model: lsblk_hint
@@ -1644,6 +1679,52 @@ mod tests {
                 ("/dev/bus/0", Some("megaraid,2")),
             ]
         );
+    }
+
+    #[test]
+    fn enclosure_slots_attach_to_block_devices_only() {
+        use nasty_common::enclosure::EnclosureSlot;
+        let row = |device: &str, transport: Option<&str>| {
+            let mut d = build_disk_health_unreachable(&LsblkDisk {
+                device: device.into(),
+                size_bytes: 0,
+                model: String::new(),
+                serial: String::new(),
+            });
+            d.transport = transport.map(Into::into);
+            d
+        };
+        let mut results = vec![
+            row("/dev/sdab", None),
+            row("/dev/sda", None),
+            row("/dev/bus/0", Some("megaraid,2")),
+        ];
+        // A stale bay from an earlier poll must not survive a move.
+        results[1].enclosure_id = Some("stale".into());
+        let slots = std::collections::HashMap::from([
+            (
+                "sdab".to_string(),
+                EnclosureSlot {
+                    enclosure_id: "0:0:8:0".into(),
+                    component: "Slot05".into(),
+                    slot: Some(5),
+                },
+            ),
+            (
+                "0".to_string(),
+                EnclosureSlot {
+                    enclosure_id: "x".into(),
+                    component: "y".into(),
+                    slot: None,
+                },
+            ),
+        ]);
+        attach_enclosure_slots(&mut results, &slots);
+        assert_eq!(results[0].enclosure_id.as_deref(), Some("0:0:8:0"));
+        assert_eq!(results[0].enclosure_component.as_deref(), Some("Slot05"));
+        assert_eq!(results[0].slot_number, Some(5));
+        assert_eq!(results[1].enclosure_id, None);
+        assert_eq!(results[2].enclosure_id, None);
     }
 
     #[test]
