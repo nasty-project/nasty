@@ -982,6 +982,14 @@ export interface DiskHealth {
 	transport?: string;
 	ata_port?: string;
 	controller_pci?: string;
+	/** SES enclosure holding the drive (its SCSI address, e.g. `0:0:8:0`).
+	 * Absent outside SES-capable enclosures (motherboard SATA, NVMe, USB). */
+	enclosure_id?: string;
+	/** Enclosure bay as sysfs names it (`Slot01`, `Disk 5`); with
+	 * `enclosure_id` it addresses the bay for `system.disk.locate`. */
+	enclosure_component?: string;
+	/** Physical slot number the enclosure reports for the bay. */
+	slot_number?: number;
 	controller_name?: string;
 	pcie_link?: PcieLink;
 	model: string;

@@ -274,6 +274,15 @@ pub(super) fn registry(generator: &mut SchemaGenerator) -> Vec<(&'static str, Ve
                     result: Some(gen_schema::<Vec<DiskHealth>>(generator)),
                 },
                 Method {
+                    name: "system.disk.locate",
+                    desc: "Light (or turn off) the locate LED of an SES enclosure bay, addressed by the `enclosure_id` and `enclosure_component` that `system.disks` reports for the drive. A lit LED turns itself off after 30 seconds; calling again with `enabled: true` restarts the 30 seconds. Drives outside an SES enclosure have no bay to light.",
+                    role: MethodRole::Admin,
+                    params: MethodParams::Schema(gen_schema::<
+                        nasty_common::enclosure::LocateRequest,
+                    >(generator)),
+                    result: None,
+                },
+                Method {
                     name: "system.alerts",
                     desc: "Evaluate alert rules against current system state and return any active alerts. Requires an unscoped session.",
                     role: MethodRole::Any,
