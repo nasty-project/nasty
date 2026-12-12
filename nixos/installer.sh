@@ -357,6 +357,17 @@ case "$NASTY_REF" in
 esac
 
 echo "==> Installing NASty..."
+# nixos-install's boot loader step (and the passwd prompt below) run
+# commands such as mount inside the new system through `nixos-enter -c`,
+# which keeps this script's PATH.  That PATH names the installer's own
+# /nix/store paths, which exist in the target only when the installer and
+# the installed release share a nixpkgs.  Installing a release with an
+# installer built from a newer nixpkgs (e.g. `nix run ...nasty#installer`
+# from main) from a non-NixOS live system failed with "mount: command not
+# found" after the system was built, leaving the disk without a boot
+# loader.  The target's own tools are always at /run/current-system/sw/bin
+# inside the chroot; on a non-NixOS host the directory does not exist.
+export PATH="$PATH:/run/current-system/sw/bin"
 nixos-install --root "$TARGET_ROOT" \
   --flake "$TARGET_ROOT/etc/nixos#nasty" \
   --no-root-passwd
