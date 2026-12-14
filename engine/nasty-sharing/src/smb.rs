@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
@@ -173,8 +174,13 @@ impl SmbService {
     /// mutation. Calling this at boot guarantees the chain exists before any
     /// join runs. The rebuild is idempotent and cheap (a directory scan plus
     /// one file write), so it is safe to run unconditionally on every boot.
+    ///
+    /// The Time Machine advertisement is refreshed too, so boxes that already
+    /// have a root-only Avahi file are repaired without a share edit (#1108).
     pub async fn ensure_config_scaffolding(&self) -> Result<(), SmbError> {
-        rebuild_include_list().await
+        rebuild_include_list().await?;
+        sync_timemachine_avahi().await;
+        Ok(())
     }
 
     pub async fn list(&self) -> Result<Vec<SmbShare>, SmbError> {
@@ -875,6 +881,13 @@ fn xml_escape(s: &str) -> String {
         .replace('\'', "&apos;")
 }
 
+/// avahi-daemon reads its service files unprivileged, but the engine's
+/// `UMask=0077` would leave them root-only.
+async fn write_world_readable(path: impl AsRef<Path>, contents: &str) -> std::io::Result<()> {
+    tokio::fs::write(&path, contents).await?;
+    tokio::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).await
+}
+
 /// Recompute the `_adisk` advertisement from current state: write the Avahi
 /// service file listing every enabled Time Machine share, or remove it when
 /// there are none. Best-effort — discovery is a convenience, not correctness,
@@ -895,7 +908,7 @@ async fn sync_timemachine_avahi() {
                 tracing::warn!("Time Machine: could not ensure {}: {e}", parent.display());
                 return;
             }
-            if let Err(e) = tokio::fs::write(NASTY_TIMEMACHINE_AVAHI_PATH, &xml).await {
+            if let Err(e) = write_world_readable(NASTY_TIMEMACHINE_AVAHI_PATH, &xml).await {
                 tracing::warn!("Time Machine: could not write Avahi service file: {e}");
                 return;
             }
@@ -1757,6 +1770,20 @@ mod tests {
         let mut plain = minimal_share();
         plain.guest_ok = true;
         assert!(validate_time_machine(&plain).is_ok());
+    }
+
+    #[tokio::test]
+    async fn world_readable_write_repairs_a_root_only_file() {
+        let path = std::env::temp_dir().join(format!("nasty-avahi-{}", Uuid::new_v4()));
+        std::fs::write(&path, "old").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        write_world_readable(&path, "new").await.unwrap();
+
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(mode & 0o777, 0o644);
     }
 
     #[test]
