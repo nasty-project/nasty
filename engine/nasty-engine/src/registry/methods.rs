@@ -47,6 +47,7 @@ use nasty_storage::filesystem::{
 };
 use nasty_storage::io_scheduler::{IoSchedulerResult, IoSchedulerUpdate};
 use nasty_storage::scrub_scheduler::{ScrubScheduleStatus, ScrubScheduleUpdate};
+use nasty_storage::spindown::{SpindownResult, SpindownUpdate};
 use nasty_storage::subvolume::{
     CloneSnapshotRequest, CloneSubvolumeRequest, CreateSnapshotRequest, CreateSubvolumeRequest,
     DeleteSnapshotRequest, DeleteSubvolumeRequest, FindByPropertyRequest, RemovePropertiesRequest,
@@ -664,6 +665,13 @@ pub(super) fn registry(generator: &mut SchemaGenerator) -> Vec<(&'static str, Ve
                     role: MethodRole::Admin,
                     params: MethodParams::Schema(gen_schema::<IoSchedulerUpdate>(generator)),
                     result: Some(gen_schema::<IoSchedulerResult>(generator)),
+                },
+                Method {
+                    name: "device.set_spindown",
+                    desc: "Set and persist the idle timeout after which a SATA hard disk spins down, or turn it off. The timer is applied again at every engine start. Setting it wakes the disk if it is asleep.",
+                    role: MethodRole::Admin,
+                    params: MethodParams::Schema(gen_schema::<SpindownUpdate>(generator)),
+                    result: Some(gen_schema::<SpindownResult>(generator)),
                 },
             ],
         ),

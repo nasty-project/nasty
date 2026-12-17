@@ -1877,6 +1877,7 @@ in {
         e2fsprogs        # mkfs.ext3, mkfs.ext4
         xfsprogs         # mkfs.xfs
         gptfdisk         # sgdisk (free space detection, partition creation)
+        hdparm           # SATA spin-down timeout
         parted           # partprobe (re-read partition table)
         nasty-bcachefs-tools  # bcachefs
         config.nasty.linuxquota  # setproject, setquota, repquota (bcachefs project quotas)

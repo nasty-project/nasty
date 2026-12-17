@@ -9,6 +9,7 @@ pub mod external;
 pub mod filesystem;
 pub mod io_scheduler;
 pub mod scrub_scheduler;
+pub mod spindown;
 pub mod subvolume;
 
 pub use filesystem::{DeviceRemoveError, FilesystemError, FilesystemService};
