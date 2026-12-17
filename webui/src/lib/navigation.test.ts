@@ -75,6 +75,12 @@ describe('navigation model', () => {
 		expect(searchNavigation(entries, 'elevator')).toEqual(new Set(['/disks']));
 	});
 
+	test('finds Disks by spin-down terminology', () => {
+		const entries = resolveNavigation({ kvmAvailable: true, role: 'admin' });
+		expect(searchNavigation(entries, 'spindown')).toEqual(new Set(['/disks']));
+		expect(searchNavigation(entries, 'standby')).toEqual(new Set(['/disks']));
+	});
+
 	test('search cannot expose capability-gated entries', () => {
 		const entries = resolveNavigation({ kvmAvailable: false, role: 'admin' });
 		expect(searchNavigation(entries, 'virtual machine')).toEqual(new Set());
