@@ -942,6 +942,11 @@ async fn main() -> anyhow::Result<()> {
         })
         .await;
 
+    // Reapply disk spin-down timeouts. Spawned (not awaited) because setting
+    // the timer wakes disks that are asleep, and spin-up must not hold back
+    // the WebUI.
+    tokio::spawn(nasty_storage::spindown::restore());
+
     // Seed the cached ACME status from whatever cert Caddy is already
     // serving so the WebUI shows the issuer/expiry on first page load
     // instead of after the user clicks anything. Renewal itself runs

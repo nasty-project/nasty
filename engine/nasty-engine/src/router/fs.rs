@@ -53,6 +53,20 @@ fn filesystem_param(method: &str) -> Option<&'static str> {
     }
 }
 
+/// SMART data cached by the metrics service. It is an enhancement, not a
+/// prerequisite for the storage inventory, so callers stay responsive and get
+/// an empty list while metrics is starting or unavailable.
+async fn cached_disk_health(state: &AppState) -> Vec<nasty_system::DiskHealth> {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        fetch_metrics_json::<Vec<nasty_system::DiskHealth>>(&state.metrics_client, "/api/disks"),
+    )
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .unwrap_or_default()
+}
+
 fn requires_root_equivalent(method: &str) -> bool {
     matches!(
         method,
@@ -61,6 +75,7 @@ fn requires_root_equivalent(method: &str) -> bool {
             | "device.prepare.inspect"
             | "device.set_type"
             | "device.set_io_scheduler"
+            | "device.set_spindown"
             | "device.external.mount"
             | "device.external.unmount"
     )
@@ -386,20 +401,7 @@ pub(super) async fn try_route(
             Err(r) => r,
         },
         "device.list" => {
-            // SMART is a cached enhancement, not a prerequisite for the
-            // storage inventory. Keep device.list responsive if metrics is
-            // starting or unavailable.
-            let health = tokio::time::timeout(
-                std::time::Duration::from_secs(2),
-                fetch_metrics_json::<Vec<nasty_system::DiskHealth>>(
-                    &state.metrics_client,
-                    "/api/disks",
-                ),
-            )
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .unwrap_or_default();
+            let health = cached_disk_health(state).await;
             match state.filesystems.list_devices_with_health(&health).await {
                 Ok(v) => ok(req, v),
                 Err(e) => err(req, e),
@@ -455,6 +457,21 @@ pub(super) async fn try_route(
                     Ok(result) => ok(req, result),
                     Err(error) => err(req, error),
                 },
+                Err(error) => invalid(req, error),
+            }
+        }
+        "device.set_spindown" => {
+            match parse_params::<nasty_storage::spindown::SpindownUpdate>(req) {
+                Ok(update) => {
+                    let health = cached_disk_health(state).await;
+                    match state.filesystems.list_devices_with_health(&health).await {
+                        Ok(devices) => match nasty_storage::spindown::set(update, &devices).await {
+                            Ok(result) => ok(req, result),
+                            Err(error) => err(req, error),
+                        },
+                        Err(error) => err(req, error),
+                    }
+                }
                 Err(error) => invalid(req, error),
             }
         }
@@ -922,6 +939,7 @@ mod tests {
             "device.prepare.inspect",
             "device.set_type",
             "device.set_io_scheduler",
+            "device.set_spindown",
             "device.external.mount",
             "device.external.unmount",
         ] {

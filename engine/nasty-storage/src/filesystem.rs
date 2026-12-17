@@ -11,6 +11,7 @@ use tracing::{debug, error, info, warn};
 
 use crate::cmd;
 use crate::io_scheduler::IoSchedulerState;
+use crate::spindown::SpindownState;
 
 const NASTY_MOUNT_BASE: &str = "/fs";
 const FS_STATE_PATH: &str = "/var/lib/nasty/fs-state.json";
@@ -4046,6 +4047,7 @@ impl FilesystemService {
                 smart_by_path: &HashMap<&str, &nasty_common::metrics_types::DiskHealth>,
                 overrides: &std::collections::HashMap<String, String>,
                 scheduler_states: &std::collections::HashMap<String, IoSchedulerState>,
+                spindown_timeouts: &std::collections::BTreeMap<String, u32>,
                 parent_disk: Option<&str>,
                 partition_parents: &mut std::collections::HashMap<String, String>,
             ) {
@@ -4107,6 +4109,7 @@ impl FilesystemService {
                         let (mut stable_id, mut id_kind) = (None, None);
                         let mut type_source = "detected".to_string();
                         let mut io_scheduler = None;
+                        let mut spindown = None;
                         if dev_type == "disk" {
                             let (key, kind) = resolver.resolve(name);
                             if let Some(class) = overrides.get(&key)
@@ -4115,6 +4118,12 @@ impl FilesystemService {
                                 classification = classify_disk(name, rota, smart, Some(class));
                                 type_source = "manual".to_string();
                             }
+                            spindown = crate::spindown::state_for_disk(
+                                classification.media.as_deref(),
+                                classification.native_interface.as_deref(),
+                                vendor.as_deref(),
+                                spindown_timeouts.get(&key).copied(),
+                            );
                             stable_id = Some(key);
                             id_kind = Some(kind.to_string());
                             io_scheduler = scheduler_states.get(name).cloned();
@@ -4145,6 +4154,7 @@ impl FilesystemService {
                             id_kind,
                             type_source,
                             io_scheduler,
+                            spindown,
                         });
                     }
 
@@ -4163,6 +4173,7 @@ impl FilesystemService {
                             smart_by_path,
                             overrides,
                             scheduler_states,
+                            spindown_timeouts,
                             child_parent,
                             partition_parents,
                         );
@@ -4189,6 +4200,7 @@ impl FilesystemService {
             let scheduler_states =
                 crate::io_scheduler::states_for_device_names(&resolver, &whole_disk_names).await;
             let overrides = crate::disk_type::load().await;
+            let spindown_timeouts = crate::spindown::load().await;
             collect_devices(
                 blockdevices,
                 &used_devices,
@@ -4198,6 +4210,7 @@ impl FilesystemService {
                 &smart_by_path,
                 &overrides,
                 &scheduler_states,
+                &spindown_timeouts,
                 None,
                 &mut partition_parents,
             );
@@ -4338,6 +4351,7 @@ impl FilesystemService {
                             id_kind: None,
                             type_source,
                             io_scheduler: None,
+                            spindown: None,
                         });
                     }
                 }
@@ -6189,6 +6203,9 @@ pub struct BlockDevice {
     /// synthetic free-space rows do not own a queue and return `None`.
     #[serde(default)]
     pub io_scheduler: Option<IoSchedulerState>,
+    /// Standby timeout of a whole spinning disk; `None` for everything else.
+    #[serde(default)]
+    pub spindown: Option<SpindownState>,
 }
 
 fn default_type_source() -> String {

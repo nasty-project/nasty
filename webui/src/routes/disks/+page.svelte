@@ -24,6 +24,8 @@
 	let pollInterval: ReturnType<typeof setInterval> | null = null;
 	let schedulerValues = $state<Record<string, string>>({});
 	let schedulerPending = $state<Record<string, boolean>>({});
+	/** Timeout being applied per disk, as the select's value. */
+	let spindownPending = $state<Record<string, string>>({});
 	let wipePending = $state<Record<string, boolean>>({});
 	let hasRootAccess = $state(false);
 
@@ -174,6 +176,34 @@
 		}
 	}
 
+	const SPINDOWN_OPTIONS = [
+		{ minutes: 10, label: '10 min' },
+		{ minutes: 20, label: '20 min' },
+		{ minutes: 30, label: '30 min' },
+		{ minutes: 60, label: '1 hour' },
+		{ minutes: 120, label: '2 hours' },
+		{ minutes: 300, label: '5 hours' },
+	];
+
+	async function setSpindown(dev: BlockDevice, value: string) {
+		spindownPending[dev.path] = value;
+		const label = SPINDOWN_OPTIONS.find((option) => String(option.minutes) === value)?.label;
+		try {
+			await withToast(
+				() => client.call('device.set_spindown', {
+					path: dev.path,
+					timeout_minutes: value ? Number(value) : null,
+				}),
+				label
+					? `${dev.path} spins down after ${label} idle`
+					: `${dev.path} spin-down turned off`
+			);
+			await loadBlockDevices();
+		} finally {
+			delete spindownPending[dev.path];
+		}
+	}
+
 	// Human note about how durable an override on this disk is.
 	function idKindNote(kind: string | undefined): string {
 		if (kind === 'hardware') return 'Anchored to a stable hardware ID — survives reboots and disk re-slotting.';
@@ -243,7 +273,8 @@
 	}
 
 	function smartFor(dev: BlockDevice): DiskHealth | undefined {
-		return disks.find(d => d.device === dev.path || dev.path.startsWith(d.device));
+		// Drives tunneled through a RAID controller share its block path.
+		return disks.find(d => d.device === dev.path && !d.transport);
 	}
 
 	// Identity for expand/collapse and Svelte keying. A block-device path
@@ -404,7 +435,7 @@
 	<!-- Devices tab -->
 	{#if activeTab === 'devices'}
 		<div class="overflow-x-auto">
-		<table class="min-w-[900px] w-full text-sm">
+		<table class="min-w-[1050px] w-full text-sm">
 			<thead>
 				<tr>
 					<th class="border-b-2 border-border p-3 text-left text-xs uppercase text-muted-foreground">Device</th>
@@ -412,6 +443,7 @@
 					<th class="border-b-2 border-border p-3 text-left text-xs uppercase text-muted-foreground">Media</th>
 					<th class="border-b-2 border-border p-3 text-left text-xs uppercase text-muted-foreground">Interface</th>
 					<th class="border-b-2 border-border p-3 text-left text-xs uppercase text-muted-foreground">Scheduler</th>
+					<th class="border-b-2 border-border p-3 text-left text-xs uppercase text-muted-foreground">Spin-down</th>
 					<th class="border-b-2 border-border p-3 text-left text-xs uppercase text-muted-foreground">Filesystem</th>
 					<th class="border-b-2 border-border p-3 text-left text-xs uppercase text-muted-foreground">Status</th>
 					<th class="border-b-2 border-border p-3 text-left text-xs uppercase text-muted-foreground w-px whitespace-nowrap">Actions</th>
@@ -483,8 +515,32 @@
 								<span class="text-muted-foreground">—</span>
 							{/if}
 						</td>
+						<td class="p-3">
+							{#if dev.spindown && (dev.spindown.supported || dev.spindown.timeout_minutes !== null)}
+								<select
+									class="rounded border border-border bg-background px-2 py-1 text-xs text-foreground"
+									value={spindownPending[dev.path] ?? String(dev.spindown.timeout_minutes ?? '')}
+									onchange={(e) => setSpindown(dev, e.currentTarget.value)}
+									disabled={spindownPending[dev.path] !== undefined || !hasRootAccess}
+									aria-label={`Spin-down timeout for ${dev.path}`}
+									title={hasRootAccess ? 'Idle time before this disk spins down' : 'Administrator access is required to change the spin-down timeout'}
+								>
+									<option value="">Off</option>
+									{#each SPINDOWN_OPTIONS as option (option.minutes)}
+										<option value={String(option.minutes)} disabled={!dev.spindown.supported}>{option.label}</option>
+									{/each}
+								</select>
+							{:else if dev.spindown}
+								<span class="text-xs text-muted-foreground" title="Only SATA hard disks have the standby timer NASty uses">Not supported</span>
+							{:else}
+								<span class="text-muted-foreground">—</span>
+							{/if}
+						</td>
 						<td class="p-3 font-mono text-xs text-muted-foreground">{dev.fs_type ?? '—'}</td>
 						<td class="p-3">
+							{#if dev.dev_type === 'disk' && smartFor(dev)?.standby}
+								<Badge variant="outline" class="mr-1 border-sky-800 bg-sky-950 text-sky-300" title="Spun down at the last SMART poll">Standby</Badge>
+							{/if}
 							{#if dev.in_use}
 								<Badge variant="default">In use</Badge>
 							{:else}
@@ -506,6 +562,9 @@
 			</tbody>
 		</table>
 		</div>
+		{#if blockDevices.some((dev) => dev.spindown?.supported)}
+			<p class="mt-3 text-xs text-muted-foreground">Changing a spin-down timeout wakes the disk if it is asleep. Some disks count a SMART poll as activity: if one never reaches standby, set the SMART poll interval in Settings longer than its timeout.</p>
+		{/if}
 
 	<!-- SMART Health tab -->
 	{:else if activeTab === 'smart'}

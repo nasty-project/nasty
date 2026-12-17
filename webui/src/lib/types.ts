@@ -621,6 +621,13 @@ export interface DeviceIoScheduler {
 	configured: string | null;
 }
 
+export interface DeviceSpindown {
+	/** False for disks without an ATA standby timer, such as SAS. */
+	supported: boolean;
+	/** Minutes; null when NASty doesn't manage the timer. */
+	timeout_minutes: number | null;
+}
+
 /** A drive outside any pool that can be mounted read-only (#1080). */
 export interface ExternalDrive {
 	/** Block device; empty when the drive was unplugged without ejecting. */
@@ -674,6 +681,8 @@ export interface BlockDevice {
 	/** "detected" (from lsblk/sysfs) | "manual" (operator override). */
 	type_source: string;
 	io_scheduler: DeviceIoScheduler | null;
+	/** Null for anything but whole spinning disks. */
+	spindown: DeviceSpindown | null;
 }
 
 export interface DiskPreparation {

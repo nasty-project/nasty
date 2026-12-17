@@ -2456,6 +2456,7 @@ mod tests {
             "fs.tpm.bind",
             "fs.tpm.unbind",
             "device.set_io_scheduler",
+            "device.set_spindown",
             "fs.create",
             "fs.destroy",
             "fs.forget",
