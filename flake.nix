@@ -161,7 +161,7 @@
       pname = "nasty-webui";
       version = nasty-version;
       src = ./webui;
-      npmDepsHash = "sha256-GrTo6h+aP8y6Fqc8oaaaxIYVvDkKmvuu0GzXw2YtB7c=";
+      npmDepsHash = "sha256-FYk8DxZF4GtNG5CLplrONkJSO1/G2rxX+jWbZaQMN5c=";
       npmFlags = [ "--legacy-peer-deps" ];
       buildPhase = ''
         npm run prepare
