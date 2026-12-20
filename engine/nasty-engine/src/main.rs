@@ -945,7 +945,16 @@ async fn main() -> anyhow::Result<()> {
     // Reapply disk spin-down timeouts. Spawned (not awaited) because setting
     // the timer wakes disks that are asleep, and spin-up must not hold back
     // the WebUI.
-    tokio::spawn(nasty_storage::spindown::restore());
+    tokio::spawn({
+        let state = state.clone();
+        async move {
+            let health = router::cached_disk_health(&state).await;
+            match state.filesystems.list_devices_with_health(&health).await {
+                Ok(devices) => nasty_storage::spindown::restore(&devices).await,
+                Err(error) => warn!("Cannot list disks for spin-down restore: {error}"),
+            }
+        }
+    });
 
     // Seed the cached ACME status from whatever cert Caddy is already
     // serving so the WebUI shows the issuer/expiry on first page load

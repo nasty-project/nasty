@@ -12,9 +12,8 @@ use tokio::sync::Mutex;
 use tokio::task::JoinSet;
 use tracing::{info, warn};
 
-use crate::disk_type::IdentityResolver;
 use crate::filesystem::BlockDevice;
-use crate::io_scheduler::{atomic_write_json, enumerate_queue_owners, resolve_device};
+use crate::io_scheduler::{atomic_write_json, resolve_device};
 
 const STATE_PATH: &str = "/var/lib/nasty/spindown-timeouts.json";
 
@@ -167,44 +166,52 @@ pub async fn set(
     })
 }
 
-/// Apply every saved timeout whose disk is present. Disks are handled
-/// concurrently because the command wakes a sleeping disk, which takes
-/// seconds each. One failing disk never affects the others.
-pub async fn restore() {
+/// Whether a saved timeout should still be applied at startup. Skips disks
+/// known to be unsupported, but not ones merely unclassified: SMART may not
+/// have polled yet, and a USB bridge hides the `ATA` vendor of its SATA disk.
+fn restorable(media: Option<&str>, native_interface: Option<&str>) -> bool {
+    media == Some("hdd") && native_interface.is_none_or(|interface| interface == "sata")
+}
+
+/// Apply every saved timeout whose disk is present in `devices` and still
+/// spins. Disks are handled concurrently because the command wakes a sleeping
+/// disk, which takes seconds each. One failing disk never affects the others.
+pub async fn restore(devices: &[BlockDevice]) {
     let _guard = MUTATION_LOCK.lock().await;
     let timeouts = load().await;
     if timeouts.is_empty() {
         return;
     }
 
-    let resolver = IdentityResolver::new().await;
-    let devices = match enumerate_queue_owners().await {
-        Ok(devices) => devices,
-        Err(error) => {
-            warn!("Cannot enumerate block devices for spin-down restore: {error}");
-            return;
-        }
-    };
     let mut matched = BTreeSet::new();
     let mut tasks = JoinSet::new();
 
-    for device in devices.into_values() {
-        let (stable_id, _) = resolver.resolve(&device.name);
+    for device in devices.iter().filter(|device| device.dev_type == "disk") {
+        let Some(stable_id) = device.stable_id.clone() else {
+            continue;
+        };
         let Some(&minutes) = timeouts.get(&stable_id) else {
             continue;
         };
         matched.insert(stable_id.clone());
+        if !restorable(device.media.as_deref(), device.native_interface.as_deref()) {
+            info!(
+                "Not restoring spin-down timeout on {} (stable id '{stable_id}'): it no longer supports one",
+                device.path
+            );
+            continue;
+        }
         let Some(value) = standby_value(minutes) else {
             warn!("Ignoring invalid spin-down timeout of {minutes} min saved for '{stable_id}'");
             continue;
         };
+        let path = device.path.clone();
         tasks.spawn(async move {
-            match apply(&device.path, value).await {
+            match apply(&path, value).await {
                 Ok(()) => info!(
-                    "Restored spin-down timeout of {minutes} min on {} (stable id '{stable_id}')",
-                    device.path
+                    "Restored spin-down timeout of {minutes} min on {path} (stable id '{stable_id}')"
                 ),
-                Err(error) => warn!("Spin-down restore failed for {}: {error}", device.path),
+                Err(error) => warn!("Spin-down restore failed for {path}: {error}"),
             }
         });
     }
@@ -334,6 +341,16 @@ mod tests {
                 timeout_minutes: Some(30),
             })
         );
+    }
+
+    #[test]
+    fn restore_skips_only_disks_known_to_be_unsupported() {
+        assert!(restorable(Some("hdd"), Some("sata")));
+        // SMART not polled yet, or a USB bridge: keep restoring.
+        assert!(restorable(Some("hdd"), None));
+        assert!(!restorable(Some("ssd"), Some("sata")));
+        assert!(!restorable(Some("hdd"), Some("sas")));
+        assert!(!restorable(None, None));
     }
 
     #[test]

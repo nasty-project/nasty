@@ -22,7 +22,7 @@ mod subvolume;
 mod system;
 mod vm;
 
-pub(crate) use fs::bind_address_pending;
+pub(crate) use fs::{bind_address_pending, cached_disk_health};
 pub(crate) use vm::{CreateVmDiskRequest, VmDiskCandidate};
 
 use crate::AppState;
