@@ -69,7 +69,7 @@
     # installer targeting the current tagged NASty release (v0.1.2). Keep
     # that fallback compatible with the tagged release's Cargo packaging;
     # updated engines select their own bundled pin via the rewrite above.
-    bcachefs-tools.url = "github:koverstreet/bcachefs-tools/v1.39.7";
+    bcachefs-tools.url = "github:koverstreet/bcachefs-tools/v1.40.2";
     bcachefs-tools.inputs.nixpkgs.follows = "nixpkgs";
     # `nasty.packages.<system>.bcachefs-tools` is the package wired into
     # boot.bcachefs.package below. Override nasty's nested source with the

@@ -10,10 +10,10 @@
     tailscale-nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
     # ── bcachefs override (optional) ──────────────────────────────
-    # Pinned to v1.39.7 release tag.
+    # Pinned to v1.40.2 release tag.
     # To revert to pure nixpkgs: comment out these two lines.
     # No other changes needed — bcachefs.nix defaults to pkgs.bcachefs-tools.
-    bcachefs-tools.url = "github:koverstreet/bcachefs-tools/v1.39.7";
+    bcachefs-tools.url = "github:koverstreet/bcachefs-tools/v1.40.2";
     bcachefs-tools.inputs.nixpkgs.follows = "nixpkgs";
 
     # ── lanzaboote (Secure Boot for NixOS) ─────────────────────────
@@ -188,24 +188,39 @@
       base = pkgs.bcachefs-tools.overrideAttrs (old: let
         sourceVersion = (builtins.fromTOML (builtins.readFile "${bcachefs-tools}/Cargo.toml")).package.version;
         sourceCargoLock = builtins.fromTOML (builtins.readFile "${bcachefs-tools}/Cargo.lock");
-        hasPinnedFuser = builtins.any
-          (package: package.name == "fuser"
-            && package.version == "0.17.0"
-            && (package.source or "") == "git+https://github.com/koverstreet/fuser?branch=destroy-before-reply#88195892644d78da0f90c84ad52fbe916cbd1886")
-          (sourceCargoLock.package or []);
+        # Hashes of the git dependencies bcachefs-tools pins, by exact
+        # Cargo.lock source. Only the ones the pinned Cargo.lock uses are
+        # passed on: importCargoLock rejects an unused hash, and operators
+        # may override bcachefs to a release with fewer git dependencies.
+        gitSourceHashes = {
+          "git+https://github.com/koverstreet/fuser?branch=destroy-before-reply#88195892644d78da0f90c84ad52fbe916cbd1886" = "sha256-ncPvPzPNBGTaZ7PDJW8+RkPKtnYuxIm/svRUE3wkunI=";
+          # v1.40.0
+          "git+https://github.com/koverstreet/ferrilab.git?branch=bcachefs#dd4c18fb01446d3ade2d092008ea252448cbe91f" = "sha256-2FM3UHfgGFURKG7C7pCEDacmwVQ+XMqDmsG99ObNSeM=";
+          "git+https://github.com/koverstreet/ferrilab.git?branch=funty-2#ded21eef82690033055be24b9b0b9e24af2e6ebe" = "sha256-Mxw4uzKQcNPJYWmMnS/I6yPT4OL0XrraUmhbnJJsqFg=";
+          "git+https://github.com/koverstreet/g2p.git?branch=bcachefs#a0bf3f340bf3e29d0cc1203aaa8f8fb3ae691841" = "sha256-JnhkipuL3cIHdX53B9H9qBrG0DrroCpN+KCwT8lTSfw=";
+          "git+https://github.com/koverstreet/nestify.git?rev=49f93fbf42c10d7bffe502f0e51287a0a4e767ad#49f93fbf42c10d7bffe502f0e51287a0a4e767ad" = "sha256-wsrKB0j2OqH5Vj2ywxEVRzsc6dhNLAIpsaBSkCpNW9k=";
+          "git+https://github.com/Rust-for-Linux/pin-init?branch=main#1293076ad341d75a7d0a1e9551845f389cca447c" = "sha256-4eoSI02bAf9q0QZdtg2tGIbQ3wFgEmCbF5WG8O1GH4g=";
+          "git+https://github.com/koverstreet/walkdir?branch=same-file-system-by#a69461cf12b3a54cd1ffbc71a60154c4e4929e6d" = "sha256-kZ1eG4+7JlKqbKlD8ThDdQGW89EaWZhXPmgjRKJOS3s=";
+        };
       in {
         version = sourceVersion;
         src = bcachefs-tools;
         cargoDeps = pkgs.rustPlatform.importCargoLock {
           lockFile = "${bcachefs-tools}/Cargo.lock";
-          # v1.39.7 pins koverstreet/fuser's destroy-before-reply branch in
-          # Cargo.lock (88195892644d78da0f90c84ad52fbe916cbd1886).
-          # Operators may override bcachefs to older releases without this
-          # Git dependency. Do not supply an unused output hash in that case.
-          outputHashes = pkgs.lib.optionalAttrs hasPinnedFuser {
-            "fuser-0.17.0" = "sha256-ncPvPzPNBGTaZ7PDJW8+RkPKtnYuxIm/svRUE3wkunI=";
-          };
+          outputHashes = builtins.listToAttrs (pkgs.lib.concatMap
+            (package: pkgs.lib.optional (gitSourceHashes ? ${package.source or ""}) {
+              name = "${package.name}-${package.version}";
+              value = gitSourceHashes.${package.source};
+            })
+            (sourceCargoLock.package or []));
         };
+        # nixpkgs' postPatch also rewrites the Makefile's binary path for
+        # CARGO_BUILD_TARGET; v1.40.0's Makefile handles that itself, and
+        # the rewrite's --replace-fail would abort the build.
+        postPatch = ''
+          substituteInPlace src/commands/mount.rs \
+            --replace-fail 'std::process::Command::new("modprobe")' 'std::process::Command::new("${pkgs.lib.getExe' pkgs.kmod "modprobe"}")'
+        '';
         # bcachefs-tools v1.38.3 added libunwind as a pkg-config dep
         # (Makefile:113 fails with "pkg-config error: libunwind" without it).
         # Nixpkgs' base derivation hasn't picked this up yet, so we add it
@@ -224,15 +239,14 @@
       });
     in base.overrideAttrs (old: {
       passthru = old.passthru // {
-        # kernelModule must mirror nixpkgs' kernel-module.nix argument set so
-        # `callPackage` fills them and we can forward them to the wrapped
-        # derivation. nixpkgs added `rustPlatform` here (bcachefs's kernel
-        # module is gaining Rust) — forward it too, or eval fails with
-        # "called without required argument 'rustPlatform'". Keep this in
-        # sync with pkgs/by-name/bc/bcachefs-tools/kernel-module.nix.
-        kernelModule = { lib, stdenv, kernelModuleMakeFlags, kernel, rustPlatform }:
-          (old.passthru.kernelModule {
-            inherit lib stdenv kernelModuleMakeFlags kernel rustPlatform;
+        # The module recipe comes from the pinned release, not nixpkgs: since
+        # v1.40.0 the module is Rust and needs rustc, cargo, rust-src and
+        # libclang, and nixpkgs' kernel-module.nix carries compat patches for
+        # the release it packages. The argument set must stay explicit so
+        # `callPackage` fills it.
+        kernelModule = { lib, stdenv, kernelModuleMakeFlags, kernel, rustPlatform, llvmPackages }:
+          (import "${bcachefs-tools}/module-build.nix" base {
+            inherit lib stdenv kernelModuleMakeFlags kernel rustPlatform llvmPackages;
           }).overrideAttrs (kOld: {
             postPatch = (kOld.postPatch or "") + ''
               # Quota needs no patching since v1.38.8: fs/Makefile enables
