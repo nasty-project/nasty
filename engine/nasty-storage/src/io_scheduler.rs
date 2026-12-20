@@ -51,9 +51,9 @@ pub struct IoSchedulerResult {
 }
 
 #[derive(Debug, Clone)]
-struct ResolvedDevice {
-    name: String,
-    path: String,
+pub(crate) struct ResolvedDevice {
+    pub(crate) name: String,
+    pub(crate) path: String,
     scheduler_path: PathBuf,
 }
 
@@ -363,7 +363,7 @@ fn merge_legacy_claims(
     (merged, conflicts)
 }
 
-async fn resolve_device(path: &str) -> Result<ResolvedDevice, String> {
+pub(crate) async fn resolve_device(path: &str) -> Result<ResolvedDevice, String> {
     let canonical = tokio::fs::canonicalize(path)
         .await
         .map_err(|error| format!("resolve block device path '{path}': {error}"))?;
@@ -424,7 +424,7 @@ fn queue_owner_target(target: &Path, is_partition: bool) -> Result<&Path, String
     }
 }
 
-async fn enumerate_queue_owners() -> Result<BTreeMap<String, ResolvedDevice>, String> {
+pub(crate) async fn enumerate_queue_owners() -> Result<BTreeMap<String, ResolvedDevice>, String> {
     let mut entries = tokio::fs::read_dir(SYS_CLASS_BLOCK)
         .await
         .map_err(|error| format!("read {SYS_CLASS_BLOCK}: {error}"))?;
@@ -509,7 +509,10 @@ async fn save_overrides(overrides: &Overrides) -> Result<(), String> {
     atomic_write_json(STATE_PATH, overrides).await
 }
 
-async fn atomic_write_json<T: Serialize + ?Sized>(path: &str, value: &T) -> Result<(), String> {
+pub(crate) async fn atomic_write_json<T: Serialize + ?Sized>(
+    path: &str,
+    value: &T,
+) -> Result<(), String> {
     let bytes = serde_json::to_vec_pretty(value)
         .map_err(|error| format!("serialize state for {path}: {error}"))?;
     if let Some(parent) = Path::new(path).parent() {
