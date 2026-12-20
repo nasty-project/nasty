@@ -58,6 +58,30 @@ The cost is that the target must be able to reach the source (SSH, port 22
 or configured). For an offsite target that usually means a VPN, which
 operators replicating offsite already run.
 
+## Encryption
+
+The target must be trusted. v1 has no equivalent of a ZFS raw send.
+
+- rsync reads the snapshot from the mounted, unlocked source filesystem,
+  so the data crosses SSH and arrives on the target as plaintext.
+- At rest on the target it is protected only by the target's own
+  filesystem. A replica of encrypted data belongs on an encrypted target
+  filesystem with its own key, which can also be sealed to the target's
+  TPM2. The pairing wizard warns when the source filesystem is encrypted
+  and the target's is not.
+- That is the nature of a replica: to take over, the target has to read
+  the data. With ZFS raw sends too, the key is loaded on the target before
+  a failover.
+
+A copy on a host that is not trusted is a job for backups. rustic
+encrypts before anything leaves the box, so the repository host never
+sees plaintext.
+
+A raw mode would need bcachefs itself to send encrypted extents as they
+are. NASty encrypts per filesystem, not per subvolume, and the send/recv
+RFC (koverstreet/bcachefs-tools#1245) is a logical stream, not raw
+extents. It is listed under follow-ups as a possible later transport.
+
 ## Architecture
 
 ### One replication run
@@ -284,6 +308,9 @@ task registered by that peer.
   --no-whole-file` of the snapshot's `vol.img` first, then a chunked-hash
   transport that sends only differing blocks.
 - **`BcachefsSendTransport`**, when bcachefs has send/recv.
+- **Raw (still-encrypted) transfer** to a target that never holds the
+  key, if bcachefs ever sends encrypted extents as they are. Promoting
+  such a replica would still mean loading the source's key on the target.
 - Push mode for sources that cannot be reached by the target.
 - Consistency groups.
 - Bandwidth limit per task (`rsync --bwlimit`) and a WireGuard helper for
