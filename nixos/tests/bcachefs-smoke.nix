@@ -9,7 +9,7 @@ pkgs.testers.runNixOSTest {
   name = "bcachefs-smoke";
 
   nodes.machine = {
-    imports = [ ../modules/bcachefs.nix ];
+    imports = [ ../modules/bcachefs.nix ../modules/linuxquota.nix ];
     _module.args = { inherit nasty-bcachefs-tools; };
 
     virtualisation.emptyDiskImages = [ 1024 ];
@@ -20,7 +20,7 @@ pkgs.testers.runNixOSTest {
     machine.start()
     machine.wait_for_unit("multi-user.target")
 
-    machine.succeed("bcachefs version | grep -F 1.39.7")
+    machine.succeed("bcachefs version | grep -F 1.40.2")
     machine.succeed("test -x /etc/systemd/system-generators/bcachefs-mount-generator")
 
     # Format the empty 1 GiB disk and mount it.
@@ -38,5 +38,19 @@ pkgs.testers.runNixOSTest {
     print(fs_usage)
     print("=== bcachefs show-super /dev/vdb ===")
     print(show_super)
+
+    # Project quota end to end: NASty enforces subvolume size limits with it.
+    # 1.40 gave the superblock no block device, which silently broke every
+    # device-path quotactl; this fails if quota stops being reachable.
+    machine.succeed("umount /mnt/test && mount -t bcachefs -o prjquota /dev/vdb /mnt/test")
+    machine.succeed("echo smoke:4242 >> /etc/projid")
+    machine.succeed("mkdir /mnt/test/q && setproject -P smoke /mnt/test/q")
+    machine.succeed("setquota -P smoke 0 10240 0 0 /mnt/test")
+    machine.succeed("dd if=/dev/zero of=/mnt/test/q/data bs=1M count=2 status=none && sync")
+    report = machine.succeed("repquota -P -n /mnt/test")
+    print("=== repquota -P -n /mnt/test ===")
+    print(report)
+    row = next(l.split() for l in report.splitlines() if l.startswith("#4242"))
+    assert int(row[2]) >= 2048 and row[4] == "10240", row
   '';
 }

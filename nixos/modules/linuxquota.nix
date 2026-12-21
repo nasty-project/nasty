@@ -2,8 +2,8 @@
 #
 # The mainline quota-tools (4.11) do not recognise bcachefs as a quota-capable
 # filesystem. This fork adds:
-#   - hasbcachefsquota(): detects bcachefs quota state via Q_XFS_GETQSTAT,
-#     handles colon-separated multi-device strings from /proc/mounts
+#   - bcachefs detection via quotactl_fd() on the mountpoint: bcachefs >= 1.40
+#     superblocks have no block device for the device-path quotactl to find
 #   - setproject: sets project IDs on directories via FS_IOC_FSSETXATTR +
 #     BCHFS_IOC_REINHERIT_ATTRS for efficient bcachefs-native inheritance
 #   - setquota -P / repquota -P: project quota limit management
@@ -16,12 +16,12 @@
 let
   linuxquota = pkgs.stdenv.mkDerivation {
     pname = "linuxquota";
-    version = "4.09-bcachefs";
+    version = "4.11-bcachefs";
 
     src = pkgs.fetchgit {
       url = "http://evilpiepirate.org/git/linuxquota.git";
-      rev = "4bff1c34db3c37c4875454b3c647eaa933fee9c9";
-      hash = "sha256-fqhsFsDRhW9s1KtxuDnK2zw8yaK8pCF30ujCsQEC5uQ=";
+      rev = "de493637fdfa72fdaa29cb29df65ff559d602051";
+      hash = "sha256-4IUC6a8e2ENF+pURH1elRJhXvHdCniF3j8ZvLgrPrXg=";
     };
 
     nativeBuildInputs = with pkgs; [
