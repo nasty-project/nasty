@@ -2,18 +2,6 @@
   "version": 1,
   "snapshots": [
     {
-      "timestamp": "2026-10-30T04:10:08.522Z",
-      "totalStars": 420,
-      "repos": [
-        {
-          "fullName": "nasty-project/nasty",
-          "name": "nasty",
-          "owner": "nasty-project",
-          "stars": 420
-        }
-      ]
-    },
-    {
       "timestamp": "2026-10-31T03:52:24.878Z",
       "totalStars": 420,
       "repos": [
@@ -615,6 +603,18 @@
     },
     {
       "timestamp": "2026-12-20T03:29:18.555Z",
+      "totalStars": 470,
+      "repos": [
+        {
+          "fullName": "nasty-project/nasty",
+          "name": "nasty",
+          "owner": "nasty-project",
+          "stars": 470
+        }
+      ]
+    },
+    {
+      "timestamp": "2026-12-21T03:48:17.927Z",
       "totalStars": 470,
       "repos": [
         {
