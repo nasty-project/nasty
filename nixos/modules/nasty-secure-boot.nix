@@ -29,6 +29,12 @@ in {
     # off here so flipping `secureBoot.enable` doesn't surprise an
     # operator with a firmware-state change.
     boot.lanzaboote.autoGenerateKeys.enable = true;
+    # The enrollment wizard turns this on: stage the keys on the ESP for
+    # systemd-boot to enroll, then reboot into them.
+    boot.lanzaboote.autoEnrollKeys = mkIf cfg.secureBoot.autoEnrollKeys {
+      enable = true;
+      autoReboot = true;
+    };
 
     # ── Defensive disables for known-broken paths under SB ──────
     #

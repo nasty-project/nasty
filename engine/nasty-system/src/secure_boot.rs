@@ -240,7 +240,7 @@ fn statvfs_free_bytes(path: &str) -> Option<u64> {
 /// have hand-written `lanzaboote.url ...` in a comment, which they
 /// haven't. PR #2b's actual enrollment trigger will use rnix for
 /// the same reason `update.rs` does — there it's load-bearing.
-async fn check_wrapper_has_lanzaboote() -> Option<bool> {
+pub(crate) async fn check_wrapper_has_lanzaboote() -> Option<bool> {
     let content = match tokio::fs::read_to_string(WRAPPER_FLAKE_PATH).await {
         Ok(s) => s,
         Err(e) => {
