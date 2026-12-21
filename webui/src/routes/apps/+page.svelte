@@ -2347,7 +2347,7 @@
 					</div>
 					<select id="app-network" bind:value={newNetwork} class="h-9 w-full rounded-md border border-input bg-background px-2 text-sm">
 						<option value="">Default bridge (reverse-proxy ingress)</option>
-						{#each appNetworks as n}
+						{#each appNetworks as n (n.name)}
 							<option value={n.name}>{n.name} ({n.driver}{n.parent ? ` on ${n.parent}` : ''})</option>
 						{/each}
 						<option value="host">Host network (share the NAS's network)</option>
@@ -2802,7 +2802,7 @@
 					</tr>
 				</thead>
 				<tbody>
-					{#each appNetworks as n}
+					{#each appNetworks as n (n.name)}
 						<tr class="border-t border-border/40">
 							<td class="p-2 font-mono">{n.name}{#if !n.exists} <span class="text-amber-500" title="Persisted but missing from Docker — recreated on boot">(missing)</span>{/if}</td>
 							<td class="p-2">{n.driver}</td>
