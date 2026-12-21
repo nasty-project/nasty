@@ -942,15 +942,15 @@
 					</div>
 
 					<div class="mb-4 flex items-center justify-between gap-3">
-						<label for="smart-poll" class="text-sm text-muted-foreground" title="How often disk health and standby state are checked. Polls don't wake sleeping drives.">SMART Poll Interval</label>
+						<label for="smart-poll" class="text-sm text-muted-foreground" title="How often disk health and standby state are checked. Polls don't wake sleeping drives, and an idle drive with a spin-down timeout only has its power state checked, so it can still spin down.">SMART Poll Interval</label>
 						<select
 							id="smart-poll"
 							value={settings.smart_poll_minutes ?? 5}
 							onchange={(e) => saveSmartPoll(Number(e.currentTarget.value))}
 							class="rounded-md border border-input bg-background px-2 py-1 text-xs focus:outline-none focus:ring-2 focus:ring-ring"
 						>
-							{#each [...new Set([1, 5, 15, 30, 60, settings.smart_poll_minutes ?? 5])].sort((a, b) => a - b) as m (m)}
-								<option value={m}>{m} min</option>
+							{#each [...new Set([1, 5, 15, 30, 60, 120, 360, 720, 1440, settings.smart_poll_minutes ?? 5])].sort((a, b) => a - b) as m (m)}
+								<option value={m}>{m >= 60 && m % 60 === 0 ? `${m / 60} h` : `${m} min`}</option>
 							{/each}
 						</select>
 					</div>

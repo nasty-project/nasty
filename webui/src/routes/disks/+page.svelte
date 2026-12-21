@@ -563,7 +563,7 @@
 		</table>
 		</div>
 		{#if blockDevices.some((dev) => dev.spindown?.supported)}
-			<p class="mt-3 text-xs text-muted-foreground">Changing a spin-down timeout wakes the disk if it is asleep. Some disks count a SMART poll as activity: if one never reaches standby, set the SMART poll interval in Settings longer than its timeout.</p>
+			<p class="mt-3 text-xs text-muted-foreground">Changing a spin-down timeout wakes the disk if it is asleep. While a disk with a timeout sits idle, SMART polls only check whether it is asleep, so it can spin down with SMART on; it is read in full again once it is used, or after a day. If a disk still never reaches standby, raise the SMART poll interval under Settings → SMART Poll Interval.</p>
 		{/if}
 
 	<!-- SMART Health tab -->
