@@ -4127,6 +4127,7 @@ impl AppsService {
                 });
             }
         }
+        sort_network_summaries(&mut out);
         Ok(out)
     }
 
@@ -8186,6 +8187,22 @@ fn format_memory_limit(bytes: u64) -> String {
 
 /// Convert a Unix timestamp (seconds) to a simple ISO 8601-ish string.
 /// Extract host→container port mappings from a container summary.
+/// Stable order for `network_list` (#1123): NASty-managed networks first,
+/// then by name; each network's attached containers by name. Docker's
+/// list order and the container map behind `attached_apps` are not
+/// stable, so the Apps page's Networks table reshuffled on every poll.
+fn sort_network_summaries(networks: &mut [NetworkSummary]) {
+    for n in networks.iter_mut() {
+        n.attached_apps.sort();
+        n.attached_apps.dedup();
+    }
+    networks.sort_by(|a, b| {
+        b.managed
+            .cmp(&a.managed)
+            .then_with(|| a.spec.name.cmp(&b.spec.name))
+    });
+}
+
 fn extract_ports(c: &bollard::models::ContainerSummary) -> Vec<MappedPort> {
     let mut ports = Vec::new();
     if let Some(ref p) = c.ports {
@@ -9474,6 +9491,42 @@ services:
         let _ = std::fs::remove_dir_all(&p);
         let _ = std::fs::remove_file(&p);
         p
+    }
+
+    #[test]
+    fn network_list_order_is_stable() {
+        use super::{ManagedNetwork, NetworkSummary, sort_network_summaries};
+        let net = |name: &str, managed: bool, attached: &[&str]| NetworkSummary {
+            spec: ManagedNetwork {
+                name: name.into(),
+                driver: "bridge".into(),
+                parent: None,
+                subnet: None,
+                gateway: None,
+                ip_range: None,
+                vlan: None,
+                host_shim: false,
+                shim_ip: None,
+            },
+            exists: true,
+            managed,
+            attached_apps: attached.iter().map(|s| s.to_string()).collect(),
+        };
+        let mut a = vec![
+            net("zeta", false, &[]),
+            net("bridge", false, &["web", "db", "web"]),
+            net("lan", true, &[]),
+            net("iot", true, &["mqtt"]),
+        ];
+        let mut b: Vec<_> = a.iter().rev().cloned().collect();
+        sort_network_summaries(&mut a);
+        sort_network_summaries(&mut b);
+        let names = |v: &[NetworkSummary]| -> Vec<String> {
+            v.iter().map(|n| n.spec.name.clone()).collect()
+        };
+        assert_eq!(names(&a), ["iot", "lan", "bridge", "zeta"]);
+        assert_eq!(names(&a), names(&b));
+        assert_eq!(a[2].attached_apps, ["db", "web"]);
     }
 
     #[tokio::test]
