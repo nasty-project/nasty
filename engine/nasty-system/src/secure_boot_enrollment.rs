@@ -428,18 +428,25 @@ impl SecureBootEnrollmentService {
         // rejects the new --unit invocation. `try_run` logs
         // failures but doesn't propagate, which is exactly what we
         // want here (the unit might not exist on first use).
-        nasty_common::cmd::try_run("systemctl", &["reset-failed", REBUILD_UNIT]).await;
+        // Stop first: a previous successful run is kept as
+        // `active (exited)` (RemainAfterExit below) and must be stopped
+        // before the unit name can be reused.
         nasty_common::cmd::try_run("systemctl", &["stop", REBUILD_UNIT]).await;
+        nasty_common::cmd::try_run("systemctl", &["reset-failed", REBUILD_UNIT]).await;
 
         // `nasty-rebuild` is the shell wrapper in nasty.nix's
         // systemPackages. Same script the Terminal page invocation
-        // would run; --collect cleans the unit after exit so a
-        // future ceremony starts from a clean state.
+        // would run. No --collect: it unloaded a failed unit at once,
+        // and `systemctl show` on an unloaded unit reports
+        // Result=success / ExecMainStatus=0, so a rebuild that died
+        // with exit 127 was shown as "succeeded" (#1112).
+        // RemainAfterExit keeps a successful run visible as
+        // `active (exited)`; a failed one stays `failed`.
         let output = Command::new("systemd-run")
             .args([
                 "--unit",
                 REBUILD_UNIT,
-                "--collect",
+                "--property=RemainAfterExit=yes",
                 "--no-block",
                 "--description=NASty Secure Boot enrollment rebuild",
                 "--property=Nice=10",
@@ -590,48 +597,70 @@ async fn run_nix_flake_lock() -> Result<(), EnrollmentError> {
 /// Always succeeds; failure modes (systemctl missing, unit
 /// unknown, journalctl unhappy) all collapse to `NotRun` /
 /// empty-tail so the wizard always has something to render.
+/// Map `systemctl show --property=LoadState,ActiveState,SubState,Result,ExecMainStatus`
+/// output for the rebuild unit to a [`RebuildStatus`].
+///
+/// The unit runs with `RemainAfterExit=yes`, so a finished run stays
+/// visible: success as `active (exited)`, failure as `failed`. A unit
+/// systemd doesn't know (`LoadState=not-found`) was never run in this
+/// boot. Note that systemd reports `Result=success` and
+/// `ExecMainStatus=0` for an unknown unit, which is why those two
+/// fields alone must never mean success.
+fn classify_rebuild_unit(show: &str) -> RebuildStatus {
+    let mut load = "";
+    let mut active = "";
+    let mut sub = "";
+    let mut result = "";
+    let mut exec_status: Option<i32> = None;
+    for line in show.lines() {
+        if let Some(v) = line.strip_prefix("LoadState=") {
+            load = v;
+        } else if let Some(v) = line.strip_prefix("ActiveState=") {
+            active = v;
+        } else if let Some(v) = line.strip_prefix("SubState=") {
+            sub = v;
+        } else if let Some(v) = line.strip_prefix("Result=") {
+            result = v;
+        } else if let Some(v) = line.strip_prefix("ExecMainStatus=") {
+            exec_status = v.parse().ok();
+        }
+    }
+    if load.is_empty() || load == "not-found" {
+        return RebuildStatus::NotRun;
+    }
+    match active {
+        "failed" => RebuildStatus::Failed,
+        "active" if sub == "exited" => {
+            if result == "success" && exec_status == Some(0) {
+                RebuildStatus::Succeeded
+            } else {
+                RebuildStatus::Failed
+            }
+        }
+        "active" | "activating" | "reloading" | "deactivating" => RebuildStatus::Running,
+        "inactive" if result != "success" && !result.is_empty() => RebuildStatus::Failed,
+        _ => RebuildStatus::NotRun,
+    }
+}
+
 async fn query_rebuild_snapshot() -> RebuildSnapshot {
     let show = Command::new("systemctl")
         .args([
             "show",
             REBUILD_UNIT,
-            "--property=ActiveState,Result,ExecMainStatus",
+            "--property=LoadState,ActiveState,SubState,Result,ExecMainStatus",
         ])
         .output()
         .await;
-    let mut active_state = String::new();
-    let mut result_field = String::new();
-    let mut exec_status: Option<i32> = None;
-    if let Ok(out) = &show {
-        for line in String::from_utf8_lossy(&out.stdout).lines() {
-            if let Some(v) = line.strip_prefix("ActiveState=") {
-                active_state = v.to_string();
-            } else if let Some(v) = line.strip_prefix("Result=") {
-                result_field = v.to_string();
-            } else if let Some(v) = line.strip_prefix("ExecMainStatus=") {
-                exec_status = v.parse().ok();
-            }
-        }
-    }
-
-    let status = match active_state.as_str() {
-        "" | "inactive" => {
-            // No record of the unit (never run, or fully cleaned up
-            // by --collect). Distinguish "ran and succeeded" from
-            // "never ran" via the Result field — systemd remembers
-            // it briefly even after the unit terminates.
-            if result_field == "success" && exec_status == Some(0) {
-                RebuildStatus::Succeeded
-            } else if result_field == "exit-code" || exec_status.unwrap_or(0) != 0 {
-                RebuildStatus::Failed
-            } else {
-                RebuildStatus::NotRun
-            }
-        }
-        "active" | "activating" | "reloading" | "deactivating" => RebuildStatus::Running,
-        "failed" => RebuildStatus::Failed,
-        _ => RebuildStatus::NotRun,
+    let show_text = match &show {
+        Ok(out) => String::from_utf8_lossy(&out.stdout).into_owned(),
+        Err(_) => String::new(),
     };
+    let status = classify_rebuild_unit(&show_text);
+    let exec_status: Option<i32> = show_text
+        .lines()
+        .find_map(|l| l.strip_prefix("ExecMainStatus="))
+        .and_then(|v| v.parse().ok());
 
     // Tail of the unit's journal — cheap to fetch, surfaces real
     // error messages when the rebuild failed. Capped at 20 lines
@@ -761,5 +790,38 @@ mod tests {
             }
             other => panic!("expected PostEnrollment, got {other:?}"),
         }
+    }
+
+    fn show(load: &str, active: &str, sub: &str, result: &str, status: i32) -> String {
+        format!(
+            "LoadState={load}\nActiveState={active}\nSubState={sub}\nResult={result}\nExecMainStatus={status}\n"
+        )
+    }
+
+    #[test]
+    fn unknown_unit_is_not_run_even_though_systemd_says_success() {
+        // What `systemctl show` prints for a unit that was collected or
+        // never existed. #1112: this used to be reported as Succeeded.
+        let s = classify_rebuild_unit(&show("not-found", "inactive", "dead", "success", 0));
+        assert!(matches!(s, RebuildStatus::NotRun), "{s:?}");
+    }
+
+    #[test]
+    fn failed_unit_is_failed() {
+        // `nixos-rebuild: command not found` -> exit 127.
+        let s = classify_rebuild_unit(&show("loaded", "failed", "failed", "exit-code", 127));
+        assert!(matches!(s, RebuildStatus::Failed), "{s:?}");
+    }
+
+    #[test]
+    fn remain_after_exit_success_is_succeeded() {
+        let s = classify_rebuild_unit(&show("loaded", "active", "exited", "success", 0));
+        assert!(matches!(s, RebuildStatus::Succeeded), "{s:?}");
+    }
+
+    #[test]
+    fn running_unit_is_running() {
+        let s = classify_rebuild_unit(&show("loaded", "active", "running", "success", 0));
+        assert!(matches!(s, RebuildStatus::Running), "{s:?}");
     }
 }
