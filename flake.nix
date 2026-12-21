@@ -175,6 +175,11 @@
 
     mkBcachefsTools = system: let
       pkgs = mkPkgs system;
+      sourceVersion = (builtins.fromTOML (builtins.readFile "${bcachefs-tools}/Cargo.toml")).package.version;
+      # v1.40.0 made the module Rust; its own module-build.nix builds it.
+      # Older releases, which operators may pin in their wrapper flake,
+      # keep nixpkgs' recipe and its kernel compat patches.
+      rustModule = pkgs.lib.versionAtLeast sourceVersion "1.40.0";
       # Override nixpkgs' bcachefs-tools with HEAD source from the flake input.
       # Using the nixpkgs package as the base preserves the `dkms` output and
       # `passthru.kernelModule` that the NixOS bcachefs module needs to build
@@ -186,7 +191,6 @@
       # We patch the DKMS Makefile to inject -DCONFIG_BCACHEFS_QUOTA directly,
       # enabling the VFS quotactl_ops (sb->s_qcop) that setquota/repquota need.
       base = pkgs.bcachefs-tools.overrideAttrs (old: let
-        sourceVersion = (builtins.fromTOML (builtins.readFile "${bcachefs-tools}/Cargo.toml")).package.version;
         sourceCargoLock = builtins.fromTOML (builtins.readFile "${bcachefs-tools}/Cargo.lock");
         # Hashes of the git dependencies bcachefs-tools pins, by exact
         # Cargo.lock source. Only the ones the pinned Cargo.lock uses are
@@ -217,10 +221,10 @@
         # nixpkgs' postPatch also rewrites the Makefile's binary path for
         # CARGO_BUILD_TARGET; v1.40.0's Makefile handles that itself, and
         # the rewrite's --replace-fail would abort the build.
-        postPatch = ''
+        postPatch = if rustModule then ''
           substituteInPlace src/commands/mount.rs \
             --replace-fail 'std::process::Command::new("modprobe")' 'std::process::Command::new("${pkgs.lib.getExe' pkgs.kmod "modprobe"}")'
-        '';
+        '' else old.postPatch or "";
         # bcachefs-tools v1.38.3 added libunwind as a pkg-config dep
         # (Makefile:113 fails with "pkg-config error: libunwind" without it).
         # Nixpkgs' base derivation hasn't picked this up yet, so we add it
@@ -237,28 +241,34 @@
           "PKGCONFIG_GENERATORDIR=$(out)/lib/systemd/system-generators"
         ];
       });
+      withNastyModulePatch = module: module.overrideAttrs (kOld: {
+        postPatch = (kOld.postPatch or "") + ''
+          # Quota needs no patching since v1.38.8: fs/Makefile enables
+          # CONFIG_BCACHEFS_QUOTA for DKMS builds whenever the host
+          # kernel has CONFIG_QUOTA (NixOS kernels do), routed through
+          # bcachefs-config-cppflags so the C compile and bindgen agree
+          # on struct layout. Any future config injection here must use
+          # that variable too — a bare `ccflags-y +=` diverges from
+          # bindgen and corrupts memory silently (see fs/Makefile).
+          # @NASTY_DEBUG_CHECKS_LINE@
+        '';
+      });
     in base.overrideAttrs (old: {
       passthru = old.passthru // {
-        # The module recipe comes from the pinned release, not nixpkgs: since
-        # v1.40.0 the module is Rust and needs rustc, cargo, rust-src and
-        # libclang, and nixpkgs' kernel-module.nix carries compat patches for
-        # the release it packages. The argument set must stay explicit so
-        # `callPackage` fills it.
-        kernelModule = { lib, stdenv, kernelModuleMakeFlags, kernel, rustPlatform, llvmPackages }:
-          (import "${bcachefs-tools}/module-build.nix" base {
-            inherit lib stdenv kernelModuleMakeFlags kernel rustPlatform llvmPackages;
-          }).overrideAttrs (kOld: {
-            postPatch = (kOld.postPatch or "") + ''
-              # Quota needs no patching since v1.38.8: fs/Makefile enables
-              # CONFIG_BCACHEFS_QUOTA for DKMS builds whenever the host
-              # kernel has CONFIG_QUOTA (NixOS kernels do), routed through
-              # bcachefs-config-cppflags so the C compile and bindgen agree
-              # on struct layout. Any future config injection here must use
-              # that variable too — a bare `ccflags-y +=` diverges from
-              # bindgen and corrupts memory silently (see fs/Makefile).
-              # @NASTY_DEBUG_CHECKS_LINE@
-            '';
-          });
+        # From v1.40.0 the module recipe comes from the pinned release: the
+        # module needs rustc, cargo, rust-src and libclang, and nixpkgs'
+        # kernel-module.nix carries compat patches for the release it
+        # packages. Both argument sets stay explicit so `callPackage` fills
+        # them; nixpkgs' needs `rustPlatform` too.
+        kernelModule = if rustModule
+          then { lib, stdenv, kernelModuleMakeFlags, kernel, rustPlatform, llvmPackages }:
+            withNastyModulePatch (import "${bcachefs-tools}/module-build.nix" base {
+              inherit lib stdenv kernelModuleMakeFlags kernel rustPlatform llvmPackages;
+            })
+          else { lib, stdenv, kernelModuleMakeFlags, kernel, rustPlatform }:
+            withNastyModulePatch (old.passthru.kernelModule {
+              inherit lib stdenv kernelModuleMakeFlags kernel rustPlatform;
+            });
       };
     });
 
