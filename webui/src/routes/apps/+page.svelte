@@ -1079,8 +1079,17 @@
 	}
 
 	onMount(async () => {
-		await Promise.all([refresh(), loadFilesystems(), refreshAppdataStatus(), loadRegistryCredentials()]);
+		// Paint as soon as the app table can be drawn (#1122): status + list
+		// and the filesystem list (the "no filesystem" screen keys off it).
+		// Everything else fills in as it arrives.
+		void refreshAppdataStatus();
+		void loadRegistryCredentials();
+		let primary!: () => void;
+		const primaryLoaded = new Promise<void>((resolve) => (primary = resolve));
+		const full = refresh(primary);
+		await Promise.all([primaryLoaded, loadFilesystems()]);
 		loading = false;
+		await full;
 		if (shouldPollForStartup()) startStartupPolling();
 		if (status?.enabled && status?.running) {
 			startStatsPolling();
@@ -1241,7 +1250,8 @@
 	 * no useful information and just costs CPU on the box. */
 	function startListPolling() {
 		stopListPolling();
-		listPoll = setInterval(() => { void refresh(); }, 5000);
+		// Skip a tick while a refresh is still running rather than queue one.
+		listPoll = setInterval(() => { if (!refreshInFlight) void refresh(); }, 5000);
 	}
 
 	function stopListPolling() {
@@ -1292,17 +1302,51 @@
 		} catch { /* ignore */ }
 	}
 
-	async function refresh() {
+	// Single-flight (#1122): a refresh requested while one is running does
+	// not start a second, overlapping pass. It schedules one more pass after
+	// the current one, and its promise resolves only after that pass, so a
+	// caller refreshing after a change still sees the change.
+	let refreshInFlight: Promise<void> | null = null;
+	let refreshAgain = false;
+
+	function refresh(onPrimary?: () => void): Promise<void> {
+		if (refreshInFlight) {
+			refreshAgain = true;
+			onPrimary?.();
+			return refreshInFlight;
+		}
+		refreshInFlight = (async () => {
+			try {
+				do {
+					refreshAgain = false;
+					await refreshOnce(onPrimary);
+					onPrimary = undefined;
+				} while (refreshAgain);
+			} finally {
+				refreshInFlight = null;
+			}
+		})();
+		return refreshInFlight;
+	}
+
+	/** One pass. `onPrimary` fires once status and the app list are in. */
+	async function refreshOnce(onPrimary?: () => void) {
 		try {
 			status = await client.call<AppsStatus>('apps.status');
 			if (!status.enabled || status.running) startupTimedOut = false;
 			apps = await client.call<App[]>('apps.list');
+			onPrimary?.();
 			if (status.enabled && status.running) {
-				await loadIngresses();
-				await loadAppNetworks();
-				try {
-					composeStartup = await client.call<ComposeStartupEntry[]>('apps.compose.startup.list');
-				} catch { composeStartup = []; }
+				// Independent sections: fetch in parallel, not one after another.
+				await Promise.all([
+					loadIngresses(),
+					loadAppNetworks(),
+					client
+						.call<ComposeStartupEntry[]>('apps.compose.startup.list')
+						.then((entries) => { composeStartup = entries; })
+						.catch(() => { composeStartup = []; }),
+					loadLockedFsByApp(),
+				]);
 				if (!statsPoll) startStatsPolling();
 				// Also lift the idle list-poll here so Docker coming up
 				// after the page loaded (e.g. user enabled apps from this
@@ -1315,9 +1359,12 @@
 				stopStatsPolling();
 				stopListPolling();
 				appStats = {};
+				await loadLockedFsByApp();
 			}
-		} catch { /* ignore */ }
-		await loadLockedFsByApp();
+		} catch {
+			await loadLockedFsByApp();
+		}
+		onPrimary?.();
 	}
 
 	// ── Compose startup ordering (#437) ──────────────────────────────
