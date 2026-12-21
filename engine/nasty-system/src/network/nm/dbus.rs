@@ -277,10 +277,12 @@ impl NmDbusClient {
             .map_err(|e| format!("activate_connection: {e}"))
     }
 
-    /// Updating an active controller by ActivateConnection tears down its
-    /// externally attached VM ports. Prefer NM's in-place update when this
-    /// device is already running the same profile. Unsupported changes still
-    /// use the normal activation path (e.g. genuinely changed topology).
+    /// Updating an active profile by ActivateConnection takes its link
+    /// down: a bridge loses its externally attached VM ports, a bond or
+    /// NIC drops traffic (#1121). Prefer NM's in-place Reapply when this
+    /// device is already running the same profile, whatever its type.
+    /// Changes NM cannot reapply (e.g. genuinely changed topology) fall
+    /// back to the normal activation path.
     ///
     /// Returns `true` when the profile was (re)activated, `false` when it
     /// was reapplied in place without taking the link down.
@@ -290,7 +292,7 @@ impl NmDbusClient {
         connection: &OwnedObjectPath,
         device: &OwnedObjectPath,
     ) -> Result<bool, String> {
-        if profile.conn_type == NmConnectionType::Bridge && device.as_str() != "/" {
+        if device.as_str() != "/" {
             let proxy = DeviceProxy::builder(&self.conn)
                 .path(device.clone())
                 .build()
