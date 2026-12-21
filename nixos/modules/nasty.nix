@@ -1012,6 +1012,12 @@ in {
       (writeShellScriptBin "nasty-rebuild" ''
         set -euo pipefail
 
+        # Transient units (the engine's Secure Boot enrollment rebuild runs
+        # this via systemd-run) get systemd's default PATH, which on NixOS
+        # lacks /run/current-system/sw/bin: `nixos-rebuild` was then "command
+        # not found" (exit 127) and nothing was rebuilt (#1112).
+        export PATH="/run/wrappers/bin:/run/current-system/sw/bin''${PATH:+:$PATH}"
+
         # Absolute priorities keep direct and already-demoted transient-unit
         # invocations at the same level instead of applying nice twice.
         ${pkgs.coreutils}/bin/env -u POSIXLY_CORRECT \
