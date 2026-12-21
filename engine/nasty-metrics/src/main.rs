@@ -53,6 +53,12 @@ async fn main() -> anyhow::Result<()> {
     });
 
     // Background collectors
+    // History written before guest links were skipped (#1128) can hold
+    // hundreds of dead veth/br-<id> series; drop them once per start.
+    {
+        let state = state.clone();
+        tokio::task::spawn_blocking(move || state.db.purge_guest_link_series());
+    }
     tokio::spawn(system_collector(state.clone()));
     tokio::spawn(disk_collector(state.clone()));
     tokio::spawn(bcachefs_collector(state.clone()));
@@ -158,6 +164,9 @@ async fn system_collector(state: Arc<AppState>) {
         let net_samples: Vec<(&str, f64, f64)> = stats
             .network
             .iter()
+            // Container/VM plumbing links churn with every restart; keeping
+            // 30 days of them grew metrics.db by hundreds of MB (#1128).
+            .filter(|curr| !curr.guest_link)
             .filter_map(|curr| {
                 let prev = prev_stats.network.iter().find(|p| p.name == curr.name)?;
                 let rx = (curr.rx_bytes.saturating_sub(prev.rx_bytes)) as f64 / elapsed;

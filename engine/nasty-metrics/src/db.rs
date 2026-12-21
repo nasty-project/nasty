@@ -5,7 +5,7 @@
 
 use std::sync::Mutex;
 
-use nasty_common::metrics_types::{IoSample, ResourceHistory};
+use nasty_common::metrics_types::{IoSample, ResourceHistory, is_guest_link};
 use rusqlite::Connection;
 use tracing::{info, warn};
 
@@ -76,6 +76,26 @@ impl MetricsDb {
             }
             Err(e) => warn!("Failed to prune metrics: {e}"),
             _ => {}
+        }
+    }
+
+    /// Delete stored network series for container/VM plumbing links
+    /// (`is_guest_link`). The collector no longer records them, so this
+    /// only clears history written by older versions (#1128). After a
+    /// large deletion the file is vacuumed once to give the space back.
+    pub fn purge_guest_link_series(&self) {
+        let conn = self.conn.lock().expect("metrics db mutex poisoned");
+        match purge_guest_link_series(&conn) {
+            Ok((0, _)) => {}
+            Ok((rows, series)) => {
+                info!("Removed {rows} samples of {series} container/VM network series");
+                if rows >= VACUUM_AFTER_ROWS
+                    && let Err(e) = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;")
+                {
+                    warn!("Metrics VACUUM failed: {e}");
+                }
+            }
+            Err(e) => warn!("Failed to purge container/VM network series: {e}"),
         }
     }
 
@@ -183,6 +203,25 @@ impl MetricsDb {
     }
 }
 
+/// Deleting at least this many rows is worth a VACUUM to shrink the file.
+const VACUUM_AFTER_ROWS: usize = 100_000;
+
+/// Returns (rows deleted, series deleted).
+fn purge_guest_link_series(conn: &Connection) -> rusqlite::Result<(usize, usize)> {
+    let names: Vec<String> = conn
+        .prepare("SELECT DISTINCT name FROM io_samples WHERE kind = 'net'")?
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut delete = conn.prepare("DELETE FROM io_samples WHERE kind = 'net' AND name = ?1")?;
+    let mut rows = 0;
+    let mut series = 0;
+    for name in names.iter().filter(|n| is_guest_link(n)) {
+        rows += delete.execute([name])?;
+        series += 1;
+    }
+    Ok((rows, series))
+}
+
 fn range_to_params(range: &str) -> (i64, i64) {
     match range {
         "1h" => (3_600_000, 60_000),
@@ -198,4 +237,43 @@ fn now_ms() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .expect("system clock is before Unix epoch")
         .as_millis() as i64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::purge_guest_link_series;
+    use rusqlite::Connection;
+
+    #[test]
+    fn purge_drops_only_guest_link_network_series() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE io_samples (ts INTEGER, kind TEXT, name TEXT, in_rate REAL, out_rate REAL);",
+        )
+        .unwrap();
+        for (kind, name) in [
+            ("net", "eth0"),
+            ("net", "br0"),
+            ("net", "veth1234abc"),
+            ("net", "veth1234abc"),
+            ("net", "br-0123456789ab"),
+            ("net", "docker0"),
+            ("disk", "tap0"),
+        ] {
+            conn.execute(
+                "INSERT INTO io_samples VALUES (1, ?1, ?2, 0, 0)",
+                [kind, name],
+            )
+            .unwrap();
+        }
+        assert_eq!(purge_guest_link_series(&conn).unwrap(), (4, 3));
+        let left: Vec<String> = conn
+            .prepare("SELECT kind || '/' || name FROM io_samples ORDER BY 1")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(left, ["disk/tap0", "net/br0", "net/eth0"]);
+    }
 }
