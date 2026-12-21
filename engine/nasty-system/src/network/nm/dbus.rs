@@ -255,10 +255,11 @@ impl NmDbusClient {
         Ok(None)
     }
 
-    /// Activate a connection on a device. Idempotent for NM:
-    /// activating an already-active connection is a no-op (NM returns
-    /// the existing ActiveConnection). Use `find_device_by_name` to
-    /// resolve the device path first.
+    /// Activate a connection on a device. NOT idempotent: on a device
+    /// already running this profile NM deactivates and re-activates it,
+    /// which drops the link (#1121) — `apply_profiles` checks the applied
+    /// profile first. Use `find_device_by_name` to resolve the device
+    /// path first.
     pub async fn activate_connection(
         &self,
         connection: &OwnedObjectPath,
@@ -280,12 +281,15 @@ impl NmDbusClient {
     /// externally attached VM ports. Prefer NM's in-place update when this
     /// device is already running the same profile. Unsupported changes still
     /// use the normal activation path (e.g. genuinely changed topology).
+    ///
+    /// Returns `true` when the profile was (re)activated, `false` when it
+    /// was reapplied in place without taking the link down.
     async fn apply_connection(
         &self,
         profile: &NmConnection,
         connection: &OwnedObjectPath,
         device: &OwnedObjectPath,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         if profile.conn_type == NmConnectionType::Bridge && device.as_str() != "/" {
             let proxy = DeviceProxy::builder(&self.conn)
                 .path(device.clone())
@@ -296,7 +300,7 @@ impl NmDbusClient {
                 && read_string(&applied, "connection", "uuid").as_deref() == Some(&profile.uuid)
             {
                 match proxy.reapply(to_settings_dict(profile), version, 0).await {
-                    Ok(()) => return Ok(()),
+                    Ok(()) => return Ok(false),
                     Err(error) => tracing::warn!(
                         "profile '{}' cannot be reapplied in place: {error}; activating",
                         profile.id
@@ -306,7 +310,23 @@ impl NmDbusClient {
         }
         self.activate_connection(connection, device)
             .await
-            .map(|_| ())
+            .map(|_| true)
+    }
+
+    /// UUID of the profile currently applied on `device`, or `None` when
+    /// the device is not activated (NM refuses `GetAppliedConnection`
+    /// then) or cannot be queried.
+    async fn applied_uuid(&self, device: &OwnedObjectPath) -> Option<String> {
+        if device.as_str() == "/" {
+            return None;
+        }
+        let proxy = DeviceProxy::builder(&self.conn)
+            .path(device.clone())
+            .build()
+            .await
+            .ok()?;
+        let (applied, _version) = proxy.get_applied_connection(0).await.ok()?;
+        read_string(&applied, "connection", "uuid")
     }
 }
 
@@ -541,9 +561,10 @@ pub struct NmApplyOutcome {
     pub updated: Vec<String>,
     pub deleted: Vec<String>,
     pub unchanged: Vec<String>,
-    /// Connection IDs successfully activated this apply. Subset of
-    /// `added ∪ updated ∪ unchanged` — we only activate enabled
-    /// connections that have a matching NM-managed device.
+    /// Connection IDs successfully activated or reapplied this apply.
+    /// Subset of `added ∪ updated ∪ unchanged` — we only activate enabled
+    /// connections that have a matching NM-managed device, and skip
+    /// unchanged ones that are already active on it.
     pub activated: Vec<String>,
     /// Per-id error map. Empty on full success. The apply is best-
     /// effort — one failed connection doesn't abort the rest.
@@ -552,9 +573,10 @@ pub struct NmApplyOutcome {
 
 /// Apply a desired profile set to NM.  Computes the diff against the
 /// current `nasty-*` connections, then issues `AddConnection` /
-/// `Update` / `Delete` calls.  After Add/Update, activates each
-/// enabled connection on its matching device (idempotent — NM no-ops
-/// when the connection is already the active one for the device).
+/// `Update` / `Delete` calls.  Then activates each enabled connection
+/// on its matching device, except unchanged ones the device is already
+/// running — NM does NOT no-op ActivateConnection on an active profile;
+/// it bounces the link (#1121).
 pub async fn apply_profiles(
     client: &NmDbusClient,
     desired: &[NmConnection],
@@ -570,7 +592,9 @@ pub async fn apply_profiles(
     // order so masters get activated before their members would
     // — though NM tolerates either order via the `controller` field
     // on the port profile.
-    let mut activate_targets: Vec<(&NmConnection, OwnedObjectPath)> = Vec::new();
+    // The flag is true for added/updated profiles; unchanged ones are
+    // only activated when they are not already up (see below).
+    let mut activate_targets: Vec<(&NmConnection, OwnedObjectPath, bool)> = Vec::new();
 
     for d in desired {
         match existing_by_id.get(d.id.as_str()) {
@@ -580,7 +604,7 @@ pub async fn apply_profiles(
                     Ok(path) => {
                         outcome.added.push(d.id.clone());
                         if d.autoconnect {
-                            activate_targets.push((d, path));
+                            activate_targets.push((d, path, true));
                         }
                     }
                     Err(e) => {
@@ -595,7 +619,7 @@ pub async fn apply_profiles(
                         Ok(()) => {
                             outcome.updated.push(d.id.clone());
                             if d.autoconnect {
-                                activate_targets.push((d, existing_conn.path.clone()));
+                                activate_targets.push((d, existing_conn.path.clone(), true));
                             }
                         }
                         Err(e) => {
@@ -605,7 +629,7 @@ pub async fn apply_profiles(
                 } else {
                     outcome.unchanged.push(d.id.clone());
                     if d.autoconnect {
-                        activate_targets.push((d, existing_conn.path.clone()));
+                        activate_targets.push((d, existing_conn.path.clone(), false));
                     }
                 }
             }
@@ -626,7 +650,15 @@ pub async fn apply_profiles(
 
     // Software devices may not exist until activation. Passing `/` lets NM
     // create them from the profile; physical NICs still require an exact match.
-    for (profile, conn_path) in &activate_targets {
+    //
+    // An unchanged profile that its device already has applied is left
+    // alone: ActivateConnection on an active bond or ethernet profile is
+    // not a no-op, it tears the link down and brings it back (#1121).
+    // `reactivated` records links taken down in this pass, so a port
+    // whose controller (or a VLAN whose parent) was just reactivated is
+    // still brought back up.
+    let mut reactivated: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for (profile, conn_path, changed) in &activate_targets {
         let id = &profile.id;
         let device = match client.find_device_by_name(&profile.interface_name).await {
             Ok(device) => {
@@ -643,8 +675,20 @@ pub async fn apply_profiles(
                 continue;
             }
         };
+        if !changed {
+            let applied = client.applied_uuid(&device).await;
+            if !needs_activation(profile, applied.as_deref(), &reactivated) {
+                tracing::debug!("profile '{id}' already active on its device; leaving it up");
+                continue;
+            }
+        }
         match client.apply_connection(profile, conn_path, &device).await {
-            Ok(_active) => outcome.activated.push(id.clone()),
+            Ok(was_reactivated) => {
+                if was_reactivated {
+                    reactivated.insert(profile.interface_name.as_str());
+                }
+                outcome.activated.push(id.clone());
+            }
             Err(e) => {
                 outcome.errors.insert(id.clone(), format!("activate: {e}"));
             }
@@ -652,6 +696,31 @@ pub async fn apply_profiles(
     }
 
     Ok(outcome)
+}
+
+/// Whether an unchanged profile has to be activated. It does when its
+/// device is not running it, or when a link it depends on (its
+/// controller, or the parent of a VLAN/macvlan) was reactivated earlier
+/// in the same pass and may have taken it down.
+fn needs_activation(
+    profile: &NmConnection,
+    applied_uuid: Option<&str>,
+    reactivated: &std::collections::HashSet<&str>,
+) -> bool {
+    if applied_uuid != Some(profile.uuid.as_str()) {
+        return true;
+    }
+    let parent = match &profile.type_specific {
+        super::NmTypeSpecific::Vlan { parent, .. }
+        | super::NmTypeSpecific::Macvlan { parent, .. } => Some(parent.as_str()),
+        _ => None,
+    };
+    profile
+        .controller
+        .as_deref()
+        .into_iter()
+        .chain(parent)
+        .any(|dep| reactivated.contains(dep))
 }
 
 fn activation_device(
@@ -729,6 +798,38 @@ mod tests {
                     .unwrap_err()
                     .contains("eth0")
             );
+        }
+    }
+
+    #[test]
+    fn unchanged_active_profiles_are_not_reactivated() {
+        let none = std::collections::HashSet::new();
+        let p = bond_profile();
+        assert!(!needs_activation(&p, Some(&p.uuid), &none));
+        // Down, or running some other profile: bring it up.
+        assert!(needs_activation(&p, None, &none));
+        assert!(needs_activation(&p, Some("other-uuid"), &none));
+    }
+
+    #[test]
+    fn unchanged_dependents_follow_a_reactivated_link() {
+        let mut port = ethernet_profile("nasty-eth0");
+        port.controller = Some("bond0".into());
+        port.port_type = Some("bond".into());
+        let vlan = NmConnection {
+            conn_type: NmConnectionType::Vlan,
+            interface_name: "bond0.10".into(),
+            type_specific: NmTypeSpecific::Vlan {
+                parent: "bond0".into(),
+                id: 10,
+            },
+            ..ethernet_profile("nasty-bond0.10")
+        };
+        let bond_down: std::collections::HashSet<&str> = ["bond0"].into();
+        let other_down: std::collections::HashSet<&str> = ["br9"].into();
+        for p in [&port, &vlan] {
+            assert!(needs_activation(p, Some(&p.uuid), &bond_down), "{}", p.id);
+            assert!(!needs_activation(p, Some(&p.uuid), &other_down), "{}", p.id);
         }
     }
 
