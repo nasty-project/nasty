@@ -262,7 +262,7 @@
 			{:else if enrollment.phase.kind === 'overlay_written'}
 				{@const rebuildStatus = enrollment.rebuild.status}
 				{@const rebuildRunning = rebuildStatus === 'running'}
-				{@const rebuildSucceeded = rebuildStatus === 'succeeded'}
+				{@const rebuildSucceeded = rebuildStatus === 'succeeded' || (enrollment.keys_staged && rebuildStatus === 'not_run')}
 				{@const rebuildFailed = rebuildStatus === 'failed'}
 
 				<ol class="mb-4 list-decimal space-y-4 pl-5 text-sm">
