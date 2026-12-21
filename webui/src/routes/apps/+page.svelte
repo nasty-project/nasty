@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount, onDestroy } from 'svelte';
+	import { onMount, onDestroy, tick } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { getClient } from '$lib/client';
 	import { withToast } from '$lib/toast.svelte';
@@ -1538,6 +1538,7 @@
 		loadAppNetworks();
 		installMode = 'simple';
 		showInstall = true;
+		await revealEditor();
 	}
 
 	async function updateApp() {
@@ -1583,6 +1584,7 @@
 			'App updated'
 		);
 		if (result !== undefined) {
+			void restoreScrollAfterEditor();
 			showInstall = false;
 			editingApp = null;
 			resetForm();
@@ -1648,6 +1650,7 @@
 	}
 
 	function cancelEdit() {
+		if (showInstall) void restoreScrollAfterEditor();
 		showInstall = false;
 		editingApp = null;
 		portConflicts = [];
@@ -1791,6 +1794,7 @@
 			registry_credential_ids: composeRegistryCredentialIds,
 		});
 		if (ok) {
+			void restoreScrollAfterEditor();
 			showCompose = false;
 			editingCompose = null;
 			composeName = ''; composeContent = ''; composeEnv = ''; composeTried = false;
@@ -1798,6 +1802,40 @@
 			composeRegistryCredentialIds = [];
 		}
 		await refresh();
+	}
+
+	// ── Edit form visibility (#1124) ──
+	// The install/edit card renders at the top of the page, but Edit is
+	// clicked from a table row that may be far below it. Without moving the
+	// viewport the click looks like a no-op, so bring the card into view,
+	// focus its first editable field, and on close return to where the user
+	// was.
+	let editorCard = $state<HTMLElement | null>(null);
+	let editorReturnScroll: number | null = null;
+
+	/** The element that actually scrolls: the layout's <main>, else the page. */
+	function scrollRoot(): Element | null {
+		return editorCard?.closest('main') ?? document.querySelector('main') ?? document.scrollingElement;
+	}
+
+	async function revealEditor() {
+		editorReturnScroll ??= scrollRoot()?.scrollTop ?? null;
+		await tick();
+		if (!editorCard) return;
+		const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+		editorCard.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' });
+		const field = editorCard.querySelector<HTMLElement>(
+			'input:not([disabled]):not([type="hidden"]), textarea:not([disabled]), [contenteditable="true"]'
+		);
+		field?.focus({ preventScroll: true });
+	}
+
+	async function restoreScrollAfterEditor() {
+		const top = editorReturnScroll;
+		editorReturnScroll = null;
+		if (top === null) return;
+		await tick();
+		scrollRoot()?.scrollTo({ top });
 	}
 
 	async function editCompose(name: string) {
@@ -1819,9 +1857,11 @@
 		composeAllowUnsafe = apps.find(a => a.name === name)?.unsafe_mode ?? false;
 		installMode = 'compose';
 		showCompose = true;
+		await revealEditor();
 	}
 
 	function cancelCompose() {
+		if (showCompose) void restoreScrollAfterEditor();
 		showCompose = false;
 		editingCompose = null;
 		portConflicts = [];
@@ -2200,6 +2240,7 @@
 	{/if}
 
 	{#if showInstall || showCompose}
+		<div bind:this={editorCard} class="scroll-mt-4">
 		<Card class="mb-6 {(showCompose || editingCompose) ? 'max-w-6xl' : 'max-w-4xl'}">
 			<CardContent class="pt-6">
 				<h3 class="mb-4 text-lg font-semibold">{editingApp ? `Edit ${editingApp}` : editingCompose ? `Edit ${editingCompose}` : 'Install App'}</h3>
@@ -2726,6 +2767,7 @@
 				{/if}
 			</CardContent>
 		</Card>
+		</div>
 	{/if}
 
 	{#if apps.length === 0 && !showInstall && !showCompose}
