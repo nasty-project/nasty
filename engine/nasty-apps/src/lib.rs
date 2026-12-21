@@ -5638,6 +5638,22 @@ impl AppsService {
             Err(e) => return Err(AppsError::Io(e)),
         };
         if let Some(entries) = entries.as_mut() {
+            // One container listing for every stack, grouped by compose
+            // project, instead of a Docker call per stack (#1122).
+            let mut project_filter = HashMap::new();
+            project_filter.insert(
+                "label".to_string(),
+                vec!["com.docker.compose.project".to_string()],
+            );
+            let mut containers_by_project = group_by_compose_project(
+                self.docker()?
+                    .list_containers(Some(ListContainersOptions {
+                        all: true,
+                        filters: Some(project_filter),
+                        ..Default::default()
+                    }))
+                    .await?,
+            );
             while let Some(entry) = entries.next_entry().await.map_err(AppsError::Io)? {
                 if !entry.path().is_dir() {
                     continue;
@@ -5656,20 +5672,7 @@ impl AppsService {
                 }
                 let (expected_containers, _, _) = cached_compose_inventory(&compose_path).await?;
 
-                // Find all containers from this compose project
-                let mut pf = HashMap::new();
-                pf.insert(
-                    "label".to_string(),
-                    vec![format!("com.docker.compose.project={name}")],
-                );
-                let compose_containers = self
-                    .docker()?
-                    .list_containers(Some(ListContainersOptions {
-                        all: true,
-                        filters: Some(pf),
-                        ..Default::default()
-                    }))
-                    .await?;
+                let compose_containers = containers_by_project.remove(&name).unwrap_or_default();
 
                 // Collect all containers, ports, and derive overall status
                 let mut containers = Vec::new();
@@ -8261,8 +8264,6 @@ fn format_memory_limit(bytes: u64) -> String {
     }
 }
 
-/// Convert a Unix timestamp (seconds) to a simple ISO 8601-ish string.
-/// Extract host→container port mappings from a container summary.
 /// Stable order for `network_list` (#1123): NASty-managed networks first,
 /// then by name; each network's attached containers by name. Docker's
 /// list order and the container map behind `attached_apps` are not
@@ -8279,6 +8280,28 @@ fn sort_network_summaries(networks: &mut [NetworkSummary]) {
     });
 }
 
+/// Group containers by their `com.docker.compose.project` label, keeping
+/// Docker's order within each project. Containers without the label are
+/// dropped.
+fn group_by_compose_project(
+    containers: Vec<bollard::models::ContainerSummary>,
+) -> HashMap<String, Vec<bollard::models::ContainerSummary>> {
+    let mut out: HashMap<String, Vec<_>> = HashMap::new();
+    for c in containers {
+        let Some(project) = c
+            .labels
+            .as_ref()
+            .and_then(|l| l.get("com.docker.compose.project"))
+            .cloned()
+        else {
+            continue;
+        };
+        out.entry(project).or_default().push(c);
+    }
+    out
+}
+
+/// Extract host→container port mappings from a container summary.
 fn extract_ports(c: &bollard::models::ContainerSummary) -> Vec<MappedPort> {
     let mut ports = Vec::new();
     if let Some(ref p) = c.ports {
@@ -8389,6 +8412,7 @@ fn accumulate_stats(out: &mut AppStats, frame: &bollard::models::ContainerStatsR
     }
 }
 
+/// Convert a Unix timestamp (seconds) to a simple ISO 8601-ish string.
 fn chrono_from_timestamp(ts: i64) -> String {
     if ts <= 0 {
         return String::new();
@@ -9603,6 +9627,29 @@ services:
         assert_eq!(names(&a), ["iot", "lan", "bridge", "zeta"]);
         assert_eq!(names(&a), names(&b));
         assert_eq!(a[2].attached_apps, ["db", "web"]);
+    }
+
+    #[test]
+    fn containers_are_grouped_by_compose_project_in_order() {
+        use super::group_by_compose_project;
+        use bollard::models::ContainerSummary;
+        let c = |id: &str, project: Option<&str>| ContainerSummary {
+            id: Some(id.into()),
+            labels: project
+                .map(|p| [("com.docker.compose.project".to_string(), p.to_string())].into()),
+            ..Default::default()
+        };
+        let grouped = group_by_compose_project(vec![
+            c("a1", Some("alpha")),
+            c("b1", Some("beta")),
+            c("x", None),
+            c("a2", Some("alpha")),
+        ]);
+        let ids =
+            |p: &str| -> Vec<String> { grouped[p].iter().map(|c| c.id.clone().unwrap()).collect() };
+        assert_eq!(grouped.len(), 2);
+        assert_eq!(ids("alpha"), ["a1", "a2"]);
+        assert_eq!(ids("beta"), ["b1"]);
     }
 
     #[tokio::test]
