@@ -175,6 +175,29 @@ pub struct EnrollmentStatusResponse {
     #[serde(flatten)]
     pub state: EnrollmentState,
     pub rebuild: RebuildSnapshot,
+    /// Live firmware Secure Boot stance (`bootctl status`). systemd-boot
+    /// auto-enrolls only when this reports mode `setup`; in any other mode
+    /// it skips enrollment without a message, so the wizard shows this
+    /// to explain a ceremony that "does nothing" after the BIOS step.
+    pub firmware: nasty_common::secure_boot::SecureBootStatus,
+    /// `PK.auth`, `KEK.auth` and `db.auth` are all present under
+    /// `/boot/loader/keys/auto/`, where `prepare-sb-auto-enroll` stages
+    /// them for systemd-boot.
+    pub keys_staged: bool,
+}
+
+/// Where lanzaboote's `prepare-sb-auto-enroll` stages the keys that
+/// systemd-boot auto-enrolls (`${ESP}/loader/keys/auto`).
+const STAGED_KEYS_DIR: &str = "/boot/loader/keys/auto";
+
+async fn keys_staged() -> bool {
+    for name in ["PK.auth", "KEK.auth", "db.auth"] {
+        let path = std::path::Path::new(STAGED_KEYS_DIR).join(name);
+        if !tokio::fs::try_exists(&path).await.unwrap_or(false) {
+            return false;
+        }
+    }
+    true
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -226,7 +249,14 @@ impl SecureBootEnrollmentService {
     pub async fn status(&self) -> EnrollmentStatusResponse {
         let state = self.state.read().await.clone();
         let rebuild = query_rebuild_snapshot().await;
-        EnrollmentStatusResponse { state, rebuild }
+        let firmware = nasty_common::secure_boot::status().await;
+        let keys_staged = keys_staged().await;
+        EnrollmentStatusResponse {
+            state,
+            rebuild,
+            firmware,
+            keys_staged,
+        }
     }
 
     /// Start the ceremony: write the Nix overlay that enables
