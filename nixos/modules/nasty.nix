@@ -1778,6 +1778,7 @@ in {
 
       path = with pkgs; [
         smartmontools         # smartctl for disk health
+        hdparm                # hdparm -C: power state of idle spin-down disks
         iproute2              # ip -j addr show
         nasty-bcachefs-tools  # bcachefs fs usage
         util-linux            # lsblk
