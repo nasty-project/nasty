@@ -401,46 +401,129 @@ pub fn compute_diff(desired: &[NmConnection], existing: &[NmExisting]) -> NmDiff
     out
 }
 
-/// Names of top-level sections that differ between two settings dicts.
-/// We compare section-by-section by serialized representation —
-/// sidesteps the `OwnedVariant` equality awkwardness and is enough
-/// signal for change detection.
+/// Every key `to_settings_dict` can emit, by section. Change detection
+/// looks at these and nothing else (#1121).
+///
+/// `GetSettings` returns far more than NASty writes: NM fills in
+/// sections NASty never sets (`proxy`, `ethtool`, ...) and keys like
+/// `ipv6.addr-gen-mode`, `connection.timestamp` or the legacy
+/// `ipv4.addresses` mirror of `address-data`. Comparing whole sections
+/// meant every existing profile looked "updated" on every apply, so
+/// every engine start rewrote and re-activated every profile, bouncing
+/// bonds and bridges. Restricting the comparison to managed keys keeps
+/// a real removal visible (a dropped static address is a managed key
+/// going away) while ignoring NM's own bookkeeping.
+const MANAGED_KEYS: &[(&str, &[&str])] = &[
+    (
+        "connection",
+        &[
+            "id",
+            "uuid",
+            "type",
+            "interface-name",
+            "autoconnect",
+            "controller",
+            "port-type",
+        ],
+    ),
+    ("bond", &["options"]),
+    (
+        "bridge",
+        &["stp", "forward-delay", "multicast-snooping", "mac-address"],
+    ),
+    ("vlan", &["parent", "id"]),
+    ("macvlan", &["parent", "mode"]),
+    ("infiniband", &["transport-mode", "mtu"]),
+    ("802-3-ethernet", &["mtu", "cloned-mac-address"]),
+    ("sriov", &["total-vfs", "vfs"]),
+    (
+        "ipv4",
+        &["method", "address-data", "gateway", "dns", "route-data"],
+    ),
+    (
+        "ipv6",
+        &["method", "address-data", "gateway", "dns", "route-data"],
+    ),
+];
+
+/// Names of managed sections that differ between the desired dict `a`
+/// and NM's stored dict `b`. Unmanaged sections and keys are ignored;
+/// see `MANAGED_KEYS`.
 fn diff_sections(a: &SettingsDict, b: &SettingsDict) -> Vec<String> {
-    let mut sections: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
-    sections.extend(a.keys().map(String::as_str));
-    sections.extend(b.keys().map(String::as_str));
-    sections
-        .into_iter()
-        .filter(|s| section_changed(a.get(*s), b.get(*s)))
-        .map(String::from)
+    MANAGED_KEYS
+        .iter()
+        .filter(|(section, keys)| section_changed(section, keys, a.get(*section), b.get(*section)))
+        .map(|(section, _)| (*section).to_string())
         .collect()
 }
 
 fn section_changed(
+    section: &str,
+    keys: &[&str],
     a: Option<&HashMap<String, OwnedVariant>>,
     b: Option<&HashMap<String, OwnedVariant>>,
 ) -> bool {
+    keys.iter().any(|key| {
+        let va = a.and_then(|s| managed_value(s, key));
+        let vb = b.and_then(|s| managed_value(s, key));
+        !managed_value_eq(section, key, va, vb)
+    })
+}
+
+/// Look up a managed key, accepting the pre-1.46 NM spelling for the
+/// controller keys (`master` / `slave-type`), which some NM versions
+/// still report instead of, or as well as, the new names.
+fn managed_value<'s>(
+    section: &'s HashMap<String, OwnedVariant>,
+    key: &str,
+) -> Option<&'s OwnedVariant> {
+    section.get(key).or_else(|| match key {
+        "controller" => section.get("master"),
+        "port-type" => section.get("slave-type"),
+        _ => None,
+    })
+}
+
+/// Compare one managed key. A key missing on one side matches when the
+/// other side holds NM's default for it: `GetSettings` leaves out
+/// properties at their default, while `to_settings_dict` writes some
+/// defaults explicitly (`autoconnect=true`, `stp=true`, ...).
+fn managed_value_eq(
+    section: &str,
+    key: &str,
+    a: Option<&OwnedVariant>,
+    b: Option<&OwnedVariant>,
+) -> bool {
     match (a, b) {
-        (None, None) => false,
-        (Some(_), None) | (None, Some(_)) => true,
-        (Some(a), Some(b)) => {
-            // Compare keys-and-values via Debug repr — `OwnedVariant`
-            // doesn't impl `Eq`, but its Debug is stable and includes
-            // the variant + payload.  A real variant-walker would be
-            // tighter; this is good enough for change detection.
-            if a.len() != b.len() {
-                return true;
-            }
-            for (k, va) in a {
-                let Some(vb) = b.get(k) else {
-                    return true;
-                };
-                if format!("{va:?}") != format!("{vb:?}") {
-                    return true;
-                }
-            }
-            false
+        (None, None) => true,
+        (Some(v), None) | (None, Some(v)) => is_nm_default(section, key, v),
+        (Some(a), Some(b)) if section == "bond" && key == "options" => {
+            // NASty only sets `mode`; NM may add normalized options of
+            // its own (e.g. `miimon`), which are not drift.
+            bond_mode(a) == bond_mode(b)
         }
+        (Some(a), Some(b)) => **a == **b,
+    }
+}
+
+fn bond_mode(v: &OwnedVariant) -> Option<String> {
+    let options = HashMap::<String, String>::try_from(v.try_clone().ok()?).ok()?;
+    options.get("mode").cloned()
+}
+
+/// True when `v` is the value NM reports a missing key as: its
+/// property default, or an empty string/array.
+fn is_nm_default(section: &str, key: &str, v: &OwnedVariant) -> bool {
+    use zbus::Variant;
+    match (section, key, &**v) {
+        ("connection", "autoconnect", Variant::Bool(b)) => *b,
+        ("bridge", "stp" | "multicast-snooping", Variant::Bool(b)) => *b,
+        ("bridge", "forward-delay", Variant::U32(n)) => *n == 15,
+        (_, "mtu" | "total-vfs" | "id" | "mode", Variant::U32(n)) => *n == 0,
+        (_, _, Variant::Str(s)) => s.is_empty(),
+        (_, _, Variant::Array(a)) => a.is_empty(),
+        (_, _, Variant::Dict(d)) => d.iter().next().is_none(),
+        _ => false,
     }
 }
 
@@ -715,6 +798,174 @@ mod tests {
         assert_eq!(d.summary.unchanged, 1);
         assert_eq!(d.summary.update, 0);
         assert!(d.to_update.is_empty());
+    }
+
+    fn ov<T: Into<zbus::Variant<'static>>>(v: T) -> OwnedVariant {
+        OwnedVariant::try_from(v.into()).unwrap()
+    }
+
+    fn existing(id: &str, settings: SettingsDict) -> NmExisting {
+        NmExisting {
+            path: OwnedObjectPath::try_from("/org/freedesktop/NetworkManager/Settings/1").unwrap(),
+            id: id.into(),
+            settings,
+        }
+    }
+
+    fn bond_profile() -> NmConnection {
+        NmConnection {
+            conn_type: NmConnectionType::Bond,
+            interface_name: "bond0".into(),
+            mtu: Some(9000),
+            ipv4: NmIpSettings {
+                method: NmIpMethod::Manual,
+                addresses: vec!["10.0.0.5/24".into(), "10.0.1.5/24".into()],
+                gateway: Some("10.0.0.1".into()),
+                dns: vec!["10.0.0.53".into()],
+                ..Default::default()
+            },
+            type_specific: NmTypeSpecific::Bond {
+                mode: "802.3ad".into(),
+            },
+            ..ethernet_profile("nasty-bond0")
+        }
+    }
+
+    fn bridge_port_profile() -> NmConnection {
+        NmConnection {
+            conn_type: NmConnectionType::Bridge,
+            interface_name: "br0".into(),
+            controller: None,
+            type_specific: NmTypeSpecific::Bridge {
+                stp: true,
+                forward_delay: None,
+            },
+            ..ethernet_profile("nasty-br0")
+        }
+    }
+
+    /// What NM's `GetSettings` hands back for a profile NASty wrote:
+    /// default-valued keys dropped, NM's own sections and keys added.
+    fn as_nm_reports_it(p: &NmConnection) -> SettingsDict {
+        let mut s = to_settings_dict(p);
+        let conn = s.get_mut("connection").unwrap();
+        conn.remove("autoconnect");
+        conn.insert("timestamp".into(), ov(1_766_300_000u64));
+        conn.insert("permissions".into(), ov(Vec::<String>::new()));
+        if let Some(bridge) = s.get_mut("bridge") {
+            bridge.remove("stp");
+            bridge.insert("priority".into(), ov(32768u32));
+        }
+        if let Some(bond) = s.get_mut("bond") {
+            let mut options = HashMap::<String, String>::new();
+            options.insert("mode".into(), "802.3ad".into());
+            options.insert("miimon".into(), "100".into());
+            bond.insert("options".into(), ov(options));
+        }
+        let v4 = s.get_mut("ipv4").unwrap();
+        v4.insert("addresses".into(), ov(vec![vec![0u32, 24, 0]]));
+        v4.insert("dns-search".into(), ov(Vec::<String>::new()));
+        let v6 = s.get_mut("ipv6").unwrap();
+        v6.insert("addr-gen-mode".into(), ov(1i32));
+        s.insert("proxy".into(), HashMap::new());
+        let mut eth = s.remove("802-3-ethernet").unwrap_or_default();
+        eth.insert("auto-negotiate".into(), ov(false));
+        s.insert("802-3-ethernet".into(), eth);
+        s
+    }
+
+    #[test]
+    fn diff_ignores_nm_defaults_and_bookkeeping() {
+        // #1121: NM's view of an untouched profile must read as unchanged,
+        // or every engine start re-activates (and bounces) every link.
+        for p in [
+            ethernet_profile("nasty-eth0"),
+            bond_profile(),
+            bridge_port_profile(),
+        ] {
+            let d = compute_diff(
+                std::slice::from_ref(&p),
+                &[existing(&p.id, as_nm_reports_it(&p))],
+            );
+            assert_eq!(
+                d.summary.unchanged, 1,
+                "{} flagged as changed: {:?}",
+                p.id, d.to_update
+            );
+        }
+    }
+
+    #[test]
+    fn diff_accepts_legacy_controller_keys() {
+        let mut p = ethernet_profile("nasty-eth0");
+        p.controller = Some("bond0".into());
+        p.port_type = Some("bond".into());
+        let mut s = as_nm_reports_it(&p);
+        let conn = s.get_mut("connection").unwrap();
+        let controller = conn.remove("controller").unwrap();
+        let port_type = conn.remove("port-type").unwrap();
+        conn.insert("master".into(), controller);
+        conn.insert("slave-type".into(), port_type);
+        let d = compute_diff(&[p.clone()], &[existing(&p.id, s)]);
+        assert_eq!(d.summary.unchanged, 1, "{:?}", d.to_update);
+    }
+
+    #[test]
+    fn diff_flags_removed_address_mtu_and_bond_mode() {
+        let desired = bond_profile();
+
+        let mut extra_addr = bond_profile();
+        extra_addr.ipv4.addresses.push("10.0.2.5/24".into());
+        let mut old_mtu = bond_profile();
+        old_mtu.mtu = Some(1500);
+        let mut no_gateway_desired = bond_profile();
+        no_gateway_desired.ipv4.gateway = None;
+
+        let cases = [
+            (desired.clone(), extra_addr, "ipv4"),
+            (desired.clone(), old_mtu, "802-3-ethernet"),
+            (no_gateway_desired, desired.clone(), "ipv4"),
+        ];
+        for (want, have, section) in cases {
+            let d = compute_diff(
+                std::slice::from_ref(&want),
+                &[existing(&want.id, as_nm_reports_it(&have))],
+            );
+            assert_eq!(d.summary.update, 1, "expected a change in {section}");
+            assert!(
+                d.to_update[0]
+                    .changed_sections
+                    .contains(&section.to_string()),
+                "expected {section}; got {:?}",
+                d.to_update[0].changed_sections
+            );
+        }
+
+        let mut s = as_nm_reports_it(&desired);
+        let mut options = HashMap::<String, String>::new();
+        options.insert("mode".into(), "active-backup".into());
+        s.get_mut("bond")
+            .unwrap()
+            .insert("options".into(), ov(options));
+        let d = compute_diff(std::slice::from_ref(&desired), &[existing(&desired.id, s)]);
+        assert_eq!(d.to_update[0].changed_sections, vec!["bond".to_string()]);
+    }
+
+    #[test]
+    fn diff_flags_non_default_autoconnect_and_stp_drift() {
+        // Missing-means-default must not hide a real change: NM holding
+        // autoconnect=false or stp=false while NASty wants true.
+        let p = bridge_port_profile();
+        let mut s = as_nm_reports_it(&p);
+        s.get_mut("connection")
+            .unwrap()
+            .insert("autoconnect".into(), ov(false));
+        s.get_mut("bridge").unwrap().insert("stp".into(), ov(false));
+        let d = compute_diff(std::slice::from_ref(&p), &[existing(&p.id, s)]);
+        assert_eq!(
+            d.to_update[0].changed_sections,
+            vec!["connection".to_string(), "bridge".to_string()]
+        );
     }
 
     #[test]
