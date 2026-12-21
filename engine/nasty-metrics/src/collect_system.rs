@@ -206,6 +206,7 @@ pub fn network_stats() -> Vec<NetIfStats> {
         let addresses = addr_map.get(name).cloned().unwrap_or_default();
 
         interfaces.push(NetIfStats {
+            guest_link: nasty_common::metrics_types::is_guest_link(name),
             name: name.to_string(),
             rx_bytes: vals[0],
             tx_bytes: vals[8],
