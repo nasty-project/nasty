@@ -327,6 +327,44 @@
 					</li>
 				</ol>
 
+				{#if rebuildSucceeded}
+					<div class="mb-4 rounded border border-border bg-muted/10 p-3 text-xs" data-testid="sb-firmware-check">
+						<div class="mb-1 font-semibold">Firmware check</div>
+						<ul class="space-y-0.5 text-muted-foreground">
+							<li>
+								Keys staged for systemd-boot:
+								<strong class={enrollment.keys_staged ? 'text-green-500' : 'text-amber-500'}>
+									{enrollment.keys_staged ? 'yes' : 'no'}
+								</strong>
+							</li>
+							<li>
+								Firmware Secure Boot mode:
+								<strong class={enrollment.firmware.mode === 'setup' ? 'text-green-500' : 'text-amber-500'}>
+									{enrollment.firmware.mode ?? (enrollment.firmware.enabled === null ? 'not reported' : enrollment.firmware.enabled ? 'enabled' : 'disabled')}
+								</strong>
+							</li>
+						</ul>
+						{#if !enrollment.keys_staged}
+							<p class="mt-2">
+								The keys are not on the boot partition yet. Check
+								<code>systemctl status generate-sb-keys prepare-sb-auto-enroll</code> in the Terminal page.
+							</p>
+						{:else if enrollment.firmware.mode === 'setup'}
+							<p class="mt-2">
+								Ready. On the next reboot systemd-boot shows an "Enrolling Secure Boot keys" countdown, then reboots again.
+							</p>
+						{:else}
+							<p class="mt-2">
+								The firmware is <strong>not</strong> reporting Setup Mode right now. That is expected until you finish the BIOS step.
+								If you already did it and rebooted, the firmware did not stay in Setup Mode: systemd-boot then skips enrollment
+								<strong>silently</strong> (no countdown, normal boot). Repeat the BIOS step, and on some vendors enable Secure Boot
+								first or set a supervisor password. With Setup Mode active, the systemd-boot menu (hold Space at power-on) also
+								lists "Enroll Secure Boot keys: auto".
+							</p>
+						{/if}
+					</div>
+				{/if}
+
 				<div class="flex flex-wrap gap-2">
 					<Button size="sm" variant="secondary" disabled={busy} onclick={refresh}>
 						{busy ? '…' : 'Refresh status'}
