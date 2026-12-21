@@ -343,6 +343,13 @@ let
         smoke_fs = call(ws, "fs.get", 4002, {"name": "smoke-pool"})
         assert smoke_fs["options"]["compression"] == "lz4", f"compression not applied: {smoke_fs['options']!r}"
 
+        # A filesystem subvolume's size limit is a project quota the engine
+        # sets and reads back through quotactl. Failures there only log a
+        # warning, so assert the limit round-trips.
+        call(ws, "subvolume.create", 4003, {"filesystem":"smoke-pool", "name":"quota-check", "subvolume_type":"filesystem", "volsize_bytes":67108864})
+        quota_sv = call(ws, "subvolume.get", 4004, {"filesystem":"smoke-pool", "name":"quota-check"})
+        assert quota_sv["quota_bytes"] == 67108864, f"project quota not applied: {quota_sv!r}"
+
         # Disk ownership is reserved even when a VM is stopped. Exercise the
         # RPC safeguards independently of the frontend picker.
         def disk_error(method, request_id, params, expected):
