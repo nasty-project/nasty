@@ -380,6 +380,13 @@ let
         smoke_fs = call(ws, "fs.get", 4002, {"name": "smoke-pool"})
         assert smoke_fs["options"]["compression"] == "lz4", f"compression not applied: {smoke_fs['options']!r}"
 
+        # A filesystem subvolume's size limit is a project quota the engine
+        # sets and reads back through quotactl. Failures there only log a
+        # warning, so assert the limit round-trips.
+        call(ws, "subvolume.create", 4003, {"filesystem":"smoke-pool", "name":"quota-check", "subvolume_type":"filesystem", "volsize_bytes":67108864})
+        quota_sv = call(ws, "subvolume.get", 4004, {"filesystem":"smoke-pool", "name":"quota-check"})
+        assert quota_sv["quota_bytes"] == 67108864, f"project quota not applied: {quota_sv!r}"
+
         # Exercise staged publication on this VM's freshly-created test pool,
         # never on a live NAS. Give block initialization its existing timeout.
         ws.settimeout(60)
