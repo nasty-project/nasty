@@ -56,7 +56,7 @@ fn filesystem_param(method: &str) -> Option<&'static str> {
 /// SMART data cached by the metrics service. It is an enhancement, not a
 /// prerequisite for the storage inventory, so callers stay responsive and get
 /// an empty list while metrics is starting or unavailable.
-async fn cached_disk_health(state: &AppState) -> Vec<nasty_system::DiskHealth> {
+pub(crate) async fn cached_disk_health(state: &AppState) -> Vec<nasty_system::DiskHealth> {
     tokio::time::timeout(
         std::time::Duration::from_secs(2),
         fetch_metrics_json::<Vec<nasty_system::DiskHealth>>(&state.metrics_client, "/api/disks"),
