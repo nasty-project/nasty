@@ -166,7 +166,8 @@ enum NeedsUnlock {
     /// keyring (e.g. from an earlier unlock in this boot). Either
     /// way the kernel has what it needs for `bcachefs mount`.
     No,
-    /// `show-super` failed with "error reading passphrase" — the FS
+    /// `show-super` failed for want of a key ("error reading passphrase";
+    /// 1.40.x: "no passphrase read" / `no_encryption_key`) — the FS
     /// is encrypted and no usable key is reachable. Caller should
     /// load one from `KEYS_DIR` (or surface the locked state to the
     /// operator if no key file exists).
@@ -189,24 +190,57 @@ fn classify_show_super(exit_success: bool, stderr: &str) -> NeedsUnlock {
     // "Error: reading superblock: error reading passphrase". Match
     // the discriminating phrase rather than full strings so we don't
     // break across bcachefs-tools versions that tweak the prefix.
-    if stderr.contains("error reading passphrase") {
+    //
+    // 1.40.x words it differently (#1134): with stdin at end of file it
+    // prints "no passphrase read: end of file on stdin", and every
+    // no-key outcome ends in the `no_encryption_key` errcode. "no
+    // passphrase given" is the agent-declined variant.
+    const LOCKED: &[&str] = &[
+        "error reading passphrase",
+        "no passphrase read",
+        "no passphrase given",
+        "no_encryption_key",
+    ];
+    if LOCKED.iter().any(|s| stderr.contains(s)) {
         return NeedsUnlock::Yes;
     }
     NeedsUnlock::Unknown
+}
+
+/// Upper bound for one `bcachefs show-super`. Generous on purpose: it
+/// reads the superblock off the disk, bypassing the page cache, and took
+/// 30-40 s under heavy pool I/O (#1051). It is a backstop, not the fix
+/// for #1134: that is [`cmd::run_no_prompt`]'s stdin, which keeps
+/// bcachefs from waiting on a password prompt at all.
+const SHOW_SUPER_LIMIT: std::time::Duration = std::time::Duration::from_secs(90);
+
+/// Run `bcachefs show-super <args>` so that it can never wait on a
+/// password prompt (#1134). Every show-super goes through here.
+async fn show_super(args: &[&str]) -> std::io::Result<std::process::Output> {
+    let mut full = vec!["show-super"];
+    full.extend_from_slice(args);
+    cmd::run_no_prompt("bcachefs", &full, SHOW_SUPER_LIMIT).await
+}
+
+/// [`show_super`], returning stdout on success or the error text on failure.
+async fn show_super_ok(args: &[&str]) -> Result<String, String> {
+    let mut full = vec!["show-super"];
+    full.extend_from_slice(args);
+    cmd::run_ok_no_prompt("bcachefs", &full, SHOW_SUPER_LIMIT).await
 }
 
 /// Ask bcachefs whether this device's superblock is currently
 /// readable without an unlock step. Wraps the pure classifier so the
 /// rest of the engine has one place to call.
 async fn probe_needs_unlock(device: &str) -> NeedsUnlock {
-    match cmd::run("bcachefs", &["show-super", device]).await {
+    match show_super(&[device]).await {
         Ok(out) => {
             let stderr = String::from_utf8_lossy(&out.stderr);
             classify_show_super(out.status.success(), &stderr)
         }
         Err(e) => {
             warn!(
-                "bcachefs show-super {device} could not spawn ({e}); \
+                "bcachefs show-super {device} failed to run ({e}); \
                  skipping unlock probe, letting mount produce the canonical error"
             );
             NeedsUnlock::Unknown
@@ -3510,7 +3544,8 @@ impl FilesystemService {
         // 1. show-super succeeds → either unencrypted, or encrypted
         //    with a key already loaded. Nothing to do; the kernel
         //    has what it needs for `bcachefs mount`.
-        // 2. show-super fails with "error reading passphrase" →
+        // 2. show-super fails with "error reading passphrase" (1.40.x:
+        //    "no passphrase read" / `no_encryption_key`, #1134) →
         //    encrypted, no usable key reachable. Read a key from
         //    KEYS_DIR (`.tpm` then `.key`) and `bcachefs unlock`.
         //    If no key file is present and the kernel keyring is
@@ -6265,7 +6300,7 @@ async fn members_v2_cached(uuid: &str, device_paths: &[String], first_dev: &str)
     if let Some(hit) = cache.lock().unwrap().get(&key) {
         return hit.clone();
     }
-    match cmd::run_ok("bcachefs", &["show-super", "-f", "members_v2", first_dev]).await {
+    match show_super_ok(&["-f", "members_v2", first_dev]).await {
         Ok(out) => {
             cache.lock().unwrap().insert(key, out.clone());
             out
@@ -6793,7 +6828,7 @@ async fn read_fs_options_show_super(device: Option<&str>) -> FilesystemOptions {
         None => return FilesystemOptions::default(),
     };
 
-    let output = match cmd::run_ok("bcachefs", &["show-super", dev]).await {
+    let output = match show_super_ok(&[dev]).await {
         Ok(o) => o,
         Err(e) => {
             // `show-super` failure means the WebUI's "Options" panel
@@ -7748,7 +7783,7 @@ async fn build_mount_failure(opts: &FsMountOptions, fs: &Filesystem, raw: String
         .collect();
     let members = match present.iter().next() {
         Some(dev) => {
-            let out = cmd::run_ok("bcachefs", &["show-super", "-f", "members_v2", dev])
+            let out = show_super_ok(&["-f", "members_v2", dev])
                 .await
                 .unwrap_or_default();
             parse_members(&out)
@@ -9586,6 +9621,27 @@ mod tests {
             super::classify_show_super(false, "error reading passphrase"),
             super::NeedsUnlock::Yes
         );
+    }
+
+    /// bcachefs-tools 1.40.2 (#1134): run with stdin at end of file (see
+    /// `cmd::run_no_prompt`), a locked encrypted superblock fails fast with
+    /// this wording instead of "error reading passphrase". The strings are
+    /// the ones fs/data/checksum.rs prints in v1.40.2.
+    #[test]
+    fn classify_show_super_1_40_no_key_means_unlock_needed() {
+        for stderr in [
+            "no passphrase read: end of file on stdin\n\
+             error requesting encryption key: no_encryption_key",
+            "no passphrase read",
+            "no passphrase given: systemd-ask-password was declined",
+            "error requesting encryption key: no_encryption_key",
+        ] {
+            assert_eq!(
+                super::classify_show_super(false, stderr),
+                super::NeedsUnlock::Yes,
+                "{stderr}"
+            );
+        }
     }
 
     /// **Regression test for the .0f.ee / .100 incident** —
