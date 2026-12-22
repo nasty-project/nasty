@@ -90,6 +90,81 @@ pub struct NetIfStats {
     pub up: bool,
     /// IPv4 and IPv6 addresses in CIDR notation (e.g. `192.168.1.10/24`).
     pub addresses: Vec<String>,
+    /// True for links that exist only to plumb containers and VMs: veth
+    /// pairs, VM taps and Docker's/libvirt's own bridges (see
+    /// [`is_guest_link`]). Their names churn as guests restart, so the
+    /// Dashboard hides them by default and the metrics history does not
+    /// keep them (#1128).
+    #[serde(default)]
+    pub guest_link: bool,
+}
+
+/// Whether `name` is a container/VM plumbing link rather than a host
+/// interface: `veth*`, `tapN` (qemu-bridge-helper), `vnetN` and `virbrN`
+/// (libvirt), `docker0`, `docker_gwbridge`, and the `br-<12 hex>` bridges
+/// Docker creates per user-defined network. A NASty-configured bridge such
+/// as `br0` or `br-lan` is not matched; neither is a Docker network given
+/// a custom bridge name, which is indistinguishable from a host bridge.
+pub fn is_guest_link(name: &str) -> bool {
+    fn digits(s: &str) -> bool {
+        !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+    }
+    if name.starts_with("veth") || matches!(name, "docker0" | "docker_gwbridge") {
+        return true;
+    }
+    if let Some(id) = name.strip_prefix("br-") {
+        return id.len() == 12 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    }
+    if let Some(rest) = name.strip_prefix("virbr") {
+        return digits(rest.strip_suffix("-nic").unwrap_or(rest));
+    }
+    ["tap", "vnet"]
+        .iter()
+        .any(|prefix| name.strip_prefix(prefix).is_some_and(digits))
+}
+
+#[cfg(test)]
+mod guest_link_tests {
+    use super::is_guest_link;
+
+    #[test]
+    fn guest_links_are_recognized() {
+        for name in [
+            "veth1a2b3c4",
+            "docker0",
+            "docker_gwbridge",
+            "br-0123456789ab",
+            "tap0",
+            "tap12",
+            "vnet3",
+            "virbr0",
+            "virbr0-nic",
+        ] {
+            assert!(is_guest_link(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn host_interfaces_are_not_guest_links() {
+        for name in [
+            "eth0",
+            "enp3s0",
+            "bond0",
+            "br0",
+            "br-lan",
+            "br-0123456789",
+            "br-0123456789AB",
+            "bond0.10",
+            "ib0",
+            "tapestry",
+            "vnet",
+            "virbr",
+            "appmesh",
+            "wg0",
+        ] {
+            assert!(!is_guest_link(name), "{name}");
+        }
+    }
 }
 
 // ── Disk health (SMART) ────────────────────────────────────────

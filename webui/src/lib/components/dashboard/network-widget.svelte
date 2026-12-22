@@ -14,19 +14,30 @@
 		density: DashboardDensity;
 	} = $props();
 
+	// Container/VM plumbing links (veth pairs, VM taps, Docker bridges) are
+	// hidden unless asked for: on a Docker-heavy host they outnumber the
+	// real interfaces and reshuffle as containers restart (#1128).
+	let showGuest = $state(false);
+	const guestCount = $derived(interfaces.filter((iface) => iface.guest_link).length);
+	const shown = $derived(
+		interfaces
+			.filter((iface) => showGuest || !iface.guest_link)
+			.sort((a, b) => a.name.localeCompare(b.name))
+	);
+
 	function ipv4(addresses: string[]): string[] {
 		return addresses.filter((address) => !address.includes(':'));
 	}
 </script>
 
 <Card class="h-full">
-	<CardHeader class={density === 'compact' ? 'px-4 py-2.5' : 'pb-2'}><CardTitle class="text-xs uppercase tracking-wide text-muted-foreground">Network</CardTitle></CardHeader>
+	<CardHeader class="flex flex-row items-center justify-between gap-2 space-y-0 {density === 'compact' ? 'px-4 py-2.5' : 'pb-2'}"><CardTitle class="text-xs uppercase tracking-wide text-muted-foreground">Network</CardTitle>{#if guestCount > 0}<button type="button" class="text-xs text-muted-foreground hover:text-foreground" aria-pressed={showGuest} onclick={() => (showGuest = !showGuest)}>{showGuest ? 'Hide' : 'Show'} {guestCount} container/VM link{guestCount === 1 ? '' : 's'}</button>{/if}</CardHeader>
 	<CardContent class={density === 'compact' ? 'px-4 pb-3' : ''}>
-		{#if interfaces.length === 0}
+		{#if shown.length === 0}
 			<p class="text-sm text-muted-foreground">No network interfaces reported.</p>
 		{:else}
 			<div class="divide-y divide-border">
-				{#each interfaces as iface}
+				{#each shown as iface (iface.name)}
 					{@const rate = rates.get(iface.name)}
 					{@const addresses = ipv4(iface.addresses)}
 					<div class={density === 'compact' ? 'py-2 first:pt-0 last:pb-0' : 'py-2.5 first:pt-0 last:pb-0'}>

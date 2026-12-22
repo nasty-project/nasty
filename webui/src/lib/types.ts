@@ -985,6 +985,8 @@ export interface NetIfStats {
 	speed_mbps: number | null;
 	up: boolean;
 	addresses: string[];
+	/** Container/VM plumbing link (veth, tap, Docker/libvirt bridge), #1128. */
+	guest_link?: boolean;
 }
 
 export interface DiskHealth {
