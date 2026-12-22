@@ -646,6 +646,114 @@ pub struct DiskPollCache {
     devices: Vec<String>,
     endpoints: Vec<SmartctlEndpoint>,
     last: std::collections::HashMap<(String, Option<String>), DiskHealth>,
+    /// Disks with a spin-down timeout, by kernel name: their I/O count at
+    /// the end of the last poll and when SMART was last read in full.
+    idle: std::collections::HashMap<String, IdleTrack>,
+}
+
+struct IdleTrack {
+    io_count: u64,
+    last_full: std::time::Instant,
+}
+
+/// Saved spin-down timeouts, written by the engine (`nasty-storage`).
+const SPINDOWN_STATE_PATH: &str = "/var/lib/nasty/spindown-timeouts.json";
+
+/// A disk that sits idle is read in full at least this often, so its SMART
+/// data never goes older than a day.
+const IDLE_FULL_POLL_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+
+/// Kernel names of the disks that have a spin-down timeout. The engine keys
+/// each timeout by a `/dev/disk/by-id` or `by-path` link name, or by the
+/// kernel name when a disk has neither (`disk_type::choose_stable_id`), so a
+/// key that names a link stands for the disk that link points at.
+fn spindown_disk_names(
+    state: Option<&str>,
+    links: &std::collections::HashMap<String, String>,
+) -> std::collections::HashSet<String> {
+    let Some(map) = state
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+        .and_then(|v| v.as_object().cloned())
+    else {
+        return Default::default();
+    };
+    map.keys()
+        .map(|key| links.get(key).cloned().unwrap_or_else(|| key.clone()))
+        .collect()
+}
+
+/// Link name to kernel name for every whole-disk link under
+/// `/dev/disk/by-id` and `/dev/disk/by-path`.
+async fn disk_links() -> std::collections::HashMap<String, String> {
+    let mut links = std::collections::HashMap::new();
+    for dir in ["/dev/disk/by-id", "/dev/disk/by-path"] {
+        let Ok(mut rd) = tokio::fs::read_dir(dir).await else {
+            continue;
+        };
+        while let Ok(Some(entry)) = rd.next_entry().await {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.contains("-part") {
+                continue;
+            }
+            let Ok(target) = tokio::fs::read_link(entry.path()).await else {
+                continue;
+            };
+            if let Some(dev) = target.file_name().and_then(|s| s.to_str()) {
+                links.insert(name, dev.to_string());
+            }
+        }
+    }
+    links
+}
+
+/// Completed requests from a `/sys/block/<dev>/stat` line: reads, writes,
+/// discards and flushes. The kernel leaves passthrough commands (SG_IO, which
+/// smartctl and hdparm use) out of these counters, so polling a disk doesn't
+/// move them and an unchanged count means nothing else touched it.
+fn io_count(stat: &str) -> Option<u64> {
+    let fields: Vec<u64> = stat
+        .split_whitespace()
+        .map(str::parse)
+        .collect::<Result<_, _>>()
+        .ok()?;
+    if fields.len() < 5 {
+        return None;
+    }
+    Some([0, 4, 11, 15].iter().filter_map(|&i| fields.get(i)).sum())
+}
+
+async fn read_io_count(dev_name: &str) -> Option<u64> {
+    let stat = tokio::fs::read_to_string(format!("/sys/block/{dev_name}/stat"))
+        .await
+        .ok()?;
+    io_count(&stat)
+}
+
+/// Power state from `hdparm -C`, which sends CHECK POWER MODE: it neither
+/// wakes a sleeping disk nor, on most disks, restarts its standby timer.
+/// `Some(true)` when the disk is in standby or asleep.
+async fn check_power_mode(device: &str) -> Option<bool> {
+    let output = tokio::process::Command::new("hdparm")
+        .args(["-C", device])
+        .output()
+        .await
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    parse_power_mode(&String::from_utf8_lossy(&output.stdout))
+}
+
+fn parse_power_mode(stdout: &str) -> Option<bool> {
+    let state = stdout
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("drive state is:"))?
+        .trim();
+    match state {
+        "standby" | "sleeping" => Some(true),
+        "active/idle" | "idle" => Some(false),
+        _ => None,
+    }
 }
 
 /// SMART polling follows the operator's SMART toggle, which the engine
@@ -737,7 +845,46 @@ pub async fn disk_health(cache: &mut DiskPollCache) -> Vec<DiskHealth> {
         m
     };
 
+    // A SMART read counts as activity, so polling a disk more often than its
+    // spin-down timeout keeps it from ever spinning down (#1110). Such a disk
+    // is only read in full when something else has used it since the last
+    // poll; otherwise only its power state is checked.
+    let spindown = spindown_disk_names(
+        tokio::fs::read_to_string(SPINDOWN_STATE_PATH)
+            .await
+            .ok()
+            .as_deref(),
+        &disk_links().await,
+    );
+    let mut io_before: std::collections::HashMap<String, u64> = Default::default();
+    for name in &spindown {
+        if let Some(count) = read_io_count(name).await {
+            io_before.insert(name.clone(), count);
+        }
+    }
+
     for endpoint in &endpoints {
+        let previous = cache
+            .last
+            .get(&(endpoint.device.clone(), endpoint.transport.clone()));
+        let dev_name = endpoint.device.strip_prefix("/dev/").unwrap_or_default();
+        if endpoint.transport.is_none() && spindown.contains(dev_name) {
+            let idle = match (cache.idle.get(dev_name), io_before.get(dev_name)) {
+                (Some(track), Some(&now)) => {
+                    track.io_count == now && track.last_full.elapsed() < IDLE_FULL_POLL_MAX_AGE
+                }
+                _ => false,
+            };
+            if idle
+                && let Some(previous) = previous
+                && let Some(standby) = check_power_mode(&endpoint.device).await
+            {
+                let mut health = previous.clone();
+                health.standby = standby;
+                results.push(health);
+                continue;
+            }
+        }
         let hint = if endpoint_count_by_path
             .get(&endpoint.device)
             .copied()
@@ -748,10 +895,37 @@ pub async fn disk_health(cache: &mut DiskPollCache) -> Vec<DiskHealth> {
         } else {
             None
         };
-        let previous = cache
-            .last
-            .get(&(endpoint.device.clone(), endpoint.transport.clone()));
-        results.push(build_disk_health(endpoint, hint, previous).await);
+        let health = build_disk_health(endpoint, hint, previous).await;
+        if spindown.contains(dev_name) && !health.standby {
+            // Read in full just now. A disk found asleep wasn't read, so it
+            // keeps the time of its last full read.
+            if let Some(track) = cache.idle.get_mut(dev_name) {
+                track.last_full = std::time::Instant::now();
+            } else {
+                cache.idle.insert(
+                    dev_name.to_string(),
+                    IdleTrack {
+                        io_count: 0,
+                        last_full: std::time::Instant::now(),
+                    },
+                );
+            }
+        }
+        results.push(health);
+    }
+    // The count every disk ends this poll on; the next poll compares against it.
+    cache.idle.retain(|name, _| spindown.contains(name));
+    for name in &spindown {
+        match read_io_count(name).await {
+            Some(count) => {
+                if let Some(track) = cache.idle.get_mut(name) {
+                    track.io_count = count;
+                }
+            }
+            None => {
+                cache.idle.remove(name);
+            }
+        }
     }
     for (_, disk) in lsblk_by_path {
         if scan_paths.contains(&disk.device) {
@@ -2249,6 +2423,49 @@ mod tests {
         assert!(smart_enabled_in(None));
         assert!(smart_enabled_in(Some(r#"{"ssh":true}"#)));
         assert!(smart_enabled_in(Some("not json")));
+    }
+
+    #[test]
+    fn spindown_keys_resolve_through_disk_links() {
+        let links: std::collections::HashMap<String, String> = [
+            ("wwn-0x5000c500a1b2c3d4", "sdb"),
+            ("pci-0000:00:17.0-ata-3", "sdc"),
+            ("ata-WDC_WD80EFZX_ABC", "sdb"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        let names = spindown_disk_names(
+            Some(r#"{"wwn-0x5000c500a1b2c3d4":10,"pci-0000:00:17.0-ata-3":60,"sdd":20}"#),
+            &links,
+        );
+        let mut names: Vec<_> = names.into_iter().collect();
+        names.sort();
+        assert_eq!(names, ["sdb", "sdc", "sdd"]);
+        assert!(spindown_disk_names(None, &links).is_empty());
+        assert!(spindown_disk_names(Some("not json"), &links).is_empty());
+    }
+
+    #[test]
+    fn io_count_sums_completed_requests() {
+        // reads, merges, sectors, ticks, writes, ..., discards (11), ..., flushes (15)
+        let stat = "  100 5 800 20   40 2 320 10   0 30 30   7 0 56 3   9 1";
+        assert_eq!(io_count(stat), Some(100 + 40 + 7 + 9));
+        // Older kernels stop after the eleventh field.
+        assert_eq!(io_count("100 5 800 20 40 2 320 10 0 30 30"), Some(140));
+        assert_eq!(io_count(""), None);
+        assert_eq!(io_count("1 2 x"), None);
+    }
+
+    #[test]
+    fn power_mode_from_hdparm_output() {
+        let out = |s: &str| format!("\n/dev/sdc:\n drive state is:  {s}\n");
+        assert_eq!(parse_power_mode(&out("standby")), Some(true));
+        assert_eq!(parse_power_mode(&out("sleeping")), Some(true));
+        assert_eq!(parse_power_mode(&out("active/idle")), Some(false));
+        assert_eq!(parse_power_mode(&out("idle")), Some(false));
+        assert_eq!(parse_power_mode(&out("unknown")), None);
+        assert_eq!(parse_power_mode("garbage"), None);
     }
 
     #[test]
