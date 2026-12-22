@@ -1327,19 +1327,37 @@
 	function startupOf(name: string): ComposeStartupEntry {
 		return composeStartup.find((e) => e.name === name) ?? { name, managed: false, order: 0, delay_secs: 0 };
 	}
+	/** Re-read just the startup list: what this card shows. */
+	async function loadComposeStartup() {
+		try {
+			composeStartup = await client.call<ComposeStartupEntry[]>('apps.compose.startup.list');
+		} catch { /* keep what is shown; the next refresh retries */ }
+	}
+
 	async function setComposeStartup(name: string, managed: boolean, order: number, delay_secs: number) {
+		const next = {
+			name,
+			managed,
+			order: Math.max(0, Math.floor(order) || 0),
+			delay_secs: Math.max(0, Math.floor(delay_secs) || 0),
+		};
+		const managedChanged = startupOf(name).managed !== next.managed;
+		// Show the change at once (#1136) instead of after the round trip.
+		composeStartup = [...composeStartup.filter((e) => e.name !== name), next].sort(
+			(a, b) => a.order - b.order || a.name.localeCompare(b.name)
+		);
 		startupBusy = name;
-		await withToast(
-			() => client.call('apps.compose.set_startup', {
-				name,
-				managed,
-				order: Math.max(0, Math.floor(order) || 0),
-				delay_secs: Math.max(0, Math.floor(delay_secs) || 0),
-			}),
+		const result = await withToast(
+			() => client.call('apps.compose.set_startup', next),
 			managed ? 'Startup updated' : 'Removed from managed startup'
 		);
 		startupBusy = null;
-		await refresh();
+		// Order and delay are metadata: only this card's list can have
+		// changed, so re-read just that instead of the whole page. A flip
+		// of Managed re-runs the stack with a new restart policy, so the
+		// app list is refreshed too, without holding the card for it.
+		await loadComposeStartup();
+		if (result !== undefined && managedChanged) void refresh();
 	}
 
 	/** Build the {appName: lockedFsName} map for the per-row badge.
