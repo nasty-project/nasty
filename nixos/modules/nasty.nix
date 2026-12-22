@@ -326,6 +326,11 @@ in {
     # picture; PR #2 (enrollment ceremony) is the operator-facing
     # half of the workflow.
     secureBoot.enable = mkEnableOption "lanzaboote-backed UEFI Secure Boot (opt-in, per box)";
+    # Set by the enrollment wizard's overlay (/etc/nixos/secure-boot.nix).
+    # A NASty option rather than `boot.lanzaboote.*` in the overlay, so a
+    # wrapper without lanzaboote hits the assertion below instead of
+    # "option does not exist" (#1112).
+    secureBoot.autoEnrollKeys = mkEnableOption "staging PK/KEK/db for systemd-boot to enroll on the next boot in firmware Setup Mode";
   };
 
   config = lib.mkMerge [
@@ -1011,6 +1016,12 @@ in {
 
       (writeShellScriptBin "nasty-rebuild" ''
         set -euo pipefail
+
+        # Transient units (the engine's Secure Boot enrollment rebuild runs
+        # this via systemd-run) get systemd's default PATH, which on NixOS
+        # lacks /run/current-system/sw/bin: `nixos-rebuild` was then "command
+        # not found" (exit 127) and nothing was rebuilt (#1112).
+        export PATH="/run/wrappers/bin:/run/current-system/sw/bin''${PATH:+:$PATH}"
 
         # Absolute priorities keep direct and already-demoted transient-unit
         # invocations at the same level instead of applying nice twice.

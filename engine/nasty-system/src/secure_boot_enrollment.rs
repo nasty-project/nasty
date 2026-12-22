@@ -175,6 +175,29 @@ pub struct EnrollmentStatusResponse {
     #[serde(flatten)]
     pub state: EnrollmentState,
     pub rebuild: RebuildSnapshot,
+    /// Live firmware Secure Boot stance (`bootctl status`). systemd-boot
+    /// auto-enrolls only when this reports mode `setup`; in any other mode
+    /// it skips enrollment without a message, so the wizard shows this
+    /// to explain a ceremony that "does nothing" after the BIOS step.
+    pub firmware: nasty_common::secure_boot::SecureBootStatus,
+    /// `PK.auth`, `KEK.auth` and `db.auth` are all present under
+    /// `/boot/loader/keys/auto/`, where `prepare-sb-auto-enroll` stages
+    /// them for systemd-boot.
+    pub keys_staged: bool,
+}
+
+/// Where lanzaboote's `prepare-sb-auto-enroll` stages the keys that
+/// systemd-boot auto-enrolls (`${ESP}/loader/keys/auto`).
+const STAGED_KEYS_DIR: &str = "/boot/loader/keys/auto";
+
+async fn keys_staged() -> bool {
+    for name in ["PK.auth", "KEK.auth", "db.auth"] {
+        let path = std::path::Path::new(STAGED_KEYS_DIR).join(name);
+        if !tokio::fs::try_exists(&path).await.unwrap_or(false) {
+            return false;
+        }
+    }
+    true
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -226,7 +249,14 @@ impl SecureBootEnrollmentService {
     pub async fn status(&self) -> EnrollmentStatusResponse {
         let state = self.state.read().await.clone();
         let rebuild = query_rebuild_snapshot().await;
-        EnrollmentStatusResponse { state, rebuild }
+        let firmware = nasty_common::secure_boot::status().await;
+        let keys_staged = keys_staged().await;
+        EnrollmentStatusResponse {
+            state,
+            rebuild,
+            firmware,
+            keys_staged,
+        }
     }
 
     /// Start the ceremony: write the Nix overlay that enables
@@ -393,23 +423,46 @@ impl SecureBootEnrollmentService {
                 return Err(EnrollmentError::AlreadyInProgress);
             }
         }
+        // Re-assert what `begin()` set up, since either half can be stale
+        // by now (#1112): the overlay may come from an older engine, and
+        // the wrapper may have lost the lanzaboote input since. Without the
+        // input, the rebuild fails on the overlay with "The option
+        // `boot.lanzaboote' does not exist".
+        write_overlay_file().await?;
+        if crate::secure_boot::check_wrapper_has_lanzaboote().await == Some(false) {
+            crate::update::add_lanzaboote_input_to_wrapper(WRAPPER_FLAKE_PATH)
+                .await
+                .map_err(|e| {
+                    EnrollmentError::Io(format!("inject lanzaboote input into wrapper: {e}"))
+                })?;
+            run_nix_flake_lock().await.map_err(|e| {
+                EnrollmentError::Io(format!("lock lanzaboote input (network required): {e}"))
+            })?;
+        }
         // Clear any prior unit state — without this, a previous
         // failed run leaves the unit in `failed` and systemd-run
         // rejects the new --unit invocation. `try_run` logs
         // failures but doesn't propagate, which is exactly what we
         // want here (the unit might not exist on first use).
-        nasty_common::cmd::try_run("systemctl", &["reset-failed", REBUILD_UNIT]).await;
+        // Stop first: a previous successful run is kept as
+        // `active (exited)` (RemainAfterExit below) and must be stopped
+        // before the unit name can be reused.
         nasty_common::cmd::try_run("systemctl", &["stop", REBUILD_UNIT]).await;
+        nasty_common::cmd::try_run("systemctl", &["reset-failed", REBUILD_UNIT]).await;
 
         // `nasty-rebuild` is the shell wrapper in nasty.nix's
         // systemPackages. Same script the Terminal page invocation
-        // would run; --collect cleans the unit after exit so a
-        // future ceremony starts from a clean state.
+        // would run. No --collect: it unloaded a failed unit at once,
+        // and `systemctl show` on an unloaded unit reports
+        // Result=success / ExecMainStatus=0, so a rebuild that died
+        // with exit 127 was shown as "succeeded" (#1112).
+        // RemainAfterExit keeps a successful run visible as
+        // `active (exited)`; a failed one stays `failed`.
         let output = Command::new("systemd-run")
             .args([
                 "--unit",
                 REBUILD_UNIT,
-                "--collect",
+                "--property=RemainAfterExit=yes",
                 "--no-block",
                 "--description=NASty Secure Boot enrollment rebuild",
                 "--property=Nice=10",
@@ -560,48 +613,70 @@ async fn run_nix_flake_lock() -> Result<(), EnrollmentError> {
 /// Always succeeds; failure modes (systemctl missing, unit
 /// unknown, journalctl unhappy) all collapse to `NotRun` /
 /// empty-tail so the wizard always has something to render.
+/// Map `systemctl show --property=LoadState,ActiveState,SubState,Result,ExecMainStatus`
+/// output for the rebuild unit to a [`RebuildStatus`].
+///
+/// The unit runs with `RemainAfterExit=yes`, so a finished run stays
+/// visible: success as `active (exited)`, failure as `failed`. A unit
+/// systemd doesn't know (`LoadState=not-found`) was never run in this
+/// boot. Note that systemd reports `Result=success` and
+/// `ExecMainStatus=0` for an unknown unit, which is why those two
+/// fields alone must never mean success.
+fn classify_rebuild_unit(show: &str) -> RebuildStatus {
+    let mut load = "";
+    let mut active = "";
+    let mut sub = "";
+    let mut result = "";
+    let mut exec_status: Option<i32> = None;
+    for line in show.lines() {
+        if let Some(v) = line.strip_prefix("LoadState=") {
+            load = v;
+        } else if let Some(v) = line.strip_prefix("ActiveState=") {
+            active = v;
+        } else if let Some(v) = line.strip_prefix("SubState=") {
+            sub = v;
+        } else if let Some(v) = line.strip_prefix("Result=") {
+            result = v;
+        } else if let Some(v) = line.strip_prefix("ExecMainStatus=") {
+            exec_status = v.parse().ok();
+        }
+    }
+    if load.is_empty() || load == "not-found" {
+        return RebuildStatus::NotRun;
+    }
+    match active {
+        "failed" => RebuildStatus::Failed,
+        "active" if sub == "exited" => {
+            if result == "success" && exec_status == Some(0) {
+                RebuildStatus::Succeeded
+            } else {
+                RebuildStatus::Failed
+            }
+        }
+        "active" | "activating" | "reloading" | "deactivating" => RebuildStatus::Running,
+        "inactive" if result != "success" && !result.is_empty() => RebuildStatus::Failed,
+        _ => RebuildStatus::NotRun,
+    }
+}
+
 async fn query_rebuild_snapshot() -> RebuildSnapshot {
     let show = Command::new("systemctl")
         .args([
             "show",
             REBUILD_UNIT,
-            "--property=ActiveState,Result,ExecMainStatus",
+            "--property=LoadState,ActiveState,SubState,Result,ExecMainStatus",
         ])
         .output()
         .await;
-    let mut active_state = String::new();
-    let mut result_field = String::new();
-    let mut exec_status: Option<i32> = None;
-    if let Ok(out) = &show {
-        for line in String::from_utf8_lossy(&out.stdout).lines() {
-            if let Some(v) = line.strip_prefix("ActiveState=") {
-                active_state = v.to_string();
-            } else if let Some(v) = line.strip_prefix("Result=") {
-                result_field = v.to_string();
-            } else if let Some(v) = line.strip_prefix("ExecMainStatus=") {
-                exec_status = v.parse().ok();
-            }
-        }
-    }
-
-    let status = match active_state.as_str() {
-        "" | "inactive" => {
-            // No record of the unit (never run, or fully cleaned up
-            // by --collect). Distinguish "ran and succeeded" from
-            // "never ran" via the Result field — systemd remembers
-            // it briefly even after the unit terminates.
-            if result_field == "success" && exec_status == Some(0) {
-                RebuildStatus::Succeeded
-            } else if result_field == "exit-code" || exec_status.unwrap_or(0) != 0 {
-                RebuildStatus::Failed
-            } else {
-                RebuildStatus::NotRun
-            }
-        }
-        "active" | "activating" | "reloading" | "deactivating" => RebuildStatus::Running,
-        "failed" => RebuildStatus::Failed,
-        _ => RebuildStatus::NotRun,
+    let show_text = match &show {
+        Ok(out) => String::from_utf8_lossy(&out.stdout).into_owned(),
+        Err(_) => String::new(),
     };
+    let status = classify_rebuild_unit(&show_text);
+    let exec_status: Option<i32> = show_text
+        .lines()
+        .find_map(|l| l.strip_prefix("ExecMainStatus="))
+        .and_then(|v| v.parse().ok());
 
     // Tail of the unit's journal — cheap to fetch, surfaces real
     // error messages when the rebuild failed. Capped at 20 lines
@@ -667,11 +742,16 @@ fn unix_now() -> u64 {
         .unwrap_or(0)
 }
 
-/// The Nix overlay content. Writes both `services.nasty.secureBoot.enable
-/// = true` (which the nasty module then turns into the lanzaboote
-/// enable + systemd-boot disable wired in PR #325) AND the auto-
-/// enroll bits that make next boot under firmware Setup Mode commit
-/// the keys.
+/// The Nix overlay content. Sets `services.nasty.secureBoot.enable` (which
+/// the nasty module turns into the lanzaboote enable + systemd-boot disable
+/// wired in PR #325) and `secureBoot.autoEnrollKeys`, which makes the next
+/// boot under firmware Setup Mode commit the keys.
+///
+/// Only `services.nasty.*` options: the module sets `boot.lanzaboote.*`
+/// itself, and only when lanzaboote is loaded. An overlay that set
+/// `boot.lanzaboote.*` directly failed with "The option `boot.lanzaboote'
+/// does not exist" whenever the wrapper lacked the input (#1112), instead
+/// of the module's assertion that says how to fix it.
 const OVERLAY_BODY: &str = r#"# Generated by nasty-engine — Secure Boot enrollment ceremony.
 # Remove this file (or use Abort in the WebUI wizard) to roll back
 # before firmware enrollment fires. After enrollment has committed,
@@ -684,8 +764,7 @@ const OVERLAY_BODY: &str = r#"# Generated by nasty-engine — Secure Boot enroll
   # to enter Setup Mode before rebooting; if they reboot without it
   # the keys stay staged and nothing happens, which is fine — they
   # can try again.
-  boot.lanzaboote.autoEnrollKeys.enable = true;
-  boot.lanzaboote.autoEnrollKeys.autoReboot = true;
+  services.nasty.secureBoot.autoEnrollKeys = true;
 }
 "#;
 
@@ -699,8 +778,9 @@ mod tests {
         // and produces a misleading error. Cheap to pin the exact
         // lines we depend on.
         assert!(OVERLAY_BODY.contains("services.nasty.secureBoot.enable = true;"));
-        assert!(OVERLAY_BODY.contains("boot.lanzaboote.autoEnrollKeys.enable = true;"));
-        assert!(OVERLAY_BODY.contains("boot.lanzaboote.autoEnrollKeys.autoReboot = true;"));
+        assert!(OVERLAY_BODY.contains("services.nasty.secureBoot.autoEnrollKeys = true;"));
+        // Only the nasty module may touch lanzaboote's options (#1112).
+        assert!(!OVERLAY_BODY.contains("boot.lanzaboote"));
     }
 
     #[test]
@@ -731,5 +811,38 @@ mod tests {
             }
             other => panic!("expected PostEnrollment, got {other:?}"),
         }
+    }
+
+    fn show(load: &str, active: &str, sub: &str, result: &str, status: i32) -> String {
+        format!(
+            "LoadState={load}\nActiveState={active}\nSubState={sub}\nResult={result}\nExecMainStatus={status}\n"
+        )
+    }
+
+    #[test]
+    fn unknown_unit_is_not_run_even_though_systemd_says_success() {
+        // What `systemctl show` prints for a unit that was collected or
+        // never existed. #1112: this used to be reported as Succeeded.
+        let s = classify_rebuild_unit(&show("not-found", "inactive", "dead", "success", 0));
+        assert!(matches!(s, RebuildStatus::NotRun), "{s:?}");
+    }
+
+    #[test]
+    fn failed_unit_is_failed() {
+        // `nixos-rebuild: command not found` -> exit 127.
+        let s = classify_rebuild_unit(&show("loaded", "failed", "failed", "exit-code", 127));
+        assert!(matches!(s, RebuildStatus::Failed), "{s:?}");
+    }
+
+    #[test]
+    fn remain_after_exit_success_is_succeeded() {
+        let s = classify_rebuild_unit(&show("loaded", "active", "exited", "success", 0));
+        assert!(matches!(s, RebuildStatus::Succeeded), "{s:?}");
+    }
+
+    #[test]
+    fn running_unit_is_running() {
+        let s = classify_rebuild_unit(&show("loaded", "active", "running", "success", 0));
+        assert!(matches!(s, RebuildStatus::Running), "{s:?}");
     }
 }

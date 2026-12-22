@@ -35,6 +35,12 @@ pub struct SecureBootStatus {
     /// enrollment without PK signing. Sourced from the `(setup)`
     /// parenthetical on the `Secure Boot:` line.
     pub setup_mode: Option<bool>,
+    /// The raw parenthetical from the `Secure Boot:` line, e.g.
+    /// `setup`, `user`, `deployed`, `audit`, `unknown`. Kept verbatim
+    /// so the enrollment wizard can show the operator *what* the
+    /// firmware reports: systemd-boot only auto-enrolls keys when it
+    /// decodes exactly `setup`, and skips silently otherwise.
+    pub mode: Option<String>,
     /// `Some(true)` when bootctl reports `disabled (unsupported)` —
     /// the firmware lacks SB support entirely (e.g. OVMF without the
     /// SB build option, common on default QEMU). Distinct from a
@@ -121,6 +127,7 @@ fn parse_bootctl_status(body: &str) -> SecureBootStatus {
                     None
                 }
             };
+            out.mode = paren.map(str::to_owned);
             match paren {
                 Some("setup") => out.setup_mode = Some(true),
                 Some("unsupported") => out.unsupported = Some(true),
@@ -169,6 +176,24 @@ mod tests {
         assert_eq!(s.enabled, Some(true));
         assert_eq!(s.setup_mode, None);
         assert_eq!(s.unsupported, None);
+    }
+
+    #[test]
+    fn keeps_raw_mode_parenthetical() {
+        let s = parse_bootctl_status(&fixture("disabled (setup)"));
+        assert_eq!(s.mode.as_deref(), Some("setup"));
+        assert_eq!(s.setup_mode, Some(true));
+
+        // A SecureBoot/SetupMode/AuditMode/DeployedMode combination that
+        // systemd cannot classify: systemd-boot will NOT auto-enroll here,
+        // and the wizard must be able to say so instead of waiting forever.
+        let s = parse_bootctl_status(&fixture("disabled (unknown)"));
+        assert_eq!(s.mode.as_deref(), Some("unknown"));
+        assert_eq!(s.setup_mode, None);
+        assert_eq!(s.enabled, Some(false));
+
+        let s = parse_bootctl_status(&fixture("enabled"));
+        assert_eq!(s.mode, None);
     }
 
     #[test]

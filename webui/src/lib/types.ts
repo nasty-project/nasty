@@ -194,6 +194,8 @@ export interface HardwareSummary {
 export interface SecureBootStatus {
 	enabled: boolean | null;
 	setup_mode: boolean | null;
+	/** Raw bootctl mode: `setup`, `user`, `deployed`, `audit`, `unknown`… */
+	mode: string | null;
 	unsupported: boolean | null;
 	measured_uki: boolean | null;
 	note: string | null;
@@ -240,6 +242,10 @@ export interface SecureBootRebuildSnapshot {
  * to the per-phase step copy. */
 export interface SecureBootEnrollmentStatusResponse extends SecureBootEnrollmentState {
 	rebuild: SecureBootRebuildSnapshot;
+	/** Live firmware stance. systemd-boot auto-enrolls only in mode `setup`. */
+	firmware: SecureBootStatus;
+	/** PK/KEK/db.auth present under /boot/loader/keys/auto/. */
+	keys_staged: boolean;
 }
 
 /** Structured checklist returned by `system.secure_boot.readiness`.
