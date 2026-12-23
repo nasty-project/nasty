@@ -1980,6 +1980,28 @@ fn resolve_ingress_port(
         .map(|p| p.host_port)
 }
 
+/// The port the startup reconcile routes an app to. Like
+/// [`resolve_ingress_port`] with no request, except that a pinned port is
+/// kept when Docker reports no ports at all for the container: a stopped,
+/// created or restarting container has an empty `Ports` list, and dropping its
+/// route then left it missing until the next engine restart (#1135). A running
+/// container's live ports still decide, exactly as before: a pin that is not
+/// among them falls back to the first live TCP port.
+fn reconcile_ingress_port(pinned: Option<u16>, ports: &[MappedPort]) -> Option<u16> {
+    if ports.is_empty() {
+        return pinned;
+    }
+    resolve_ingress_port(None, pinned, ports)
+}
+
+/// Routes in `desired` that Caddy does not have at all, by name.
+fn missing_app_routes<'a>(desired: &'a [AppRoute], existing: &[AppRoute]) -> Vec<&'a AppRoute> {
+    desired
+        .iter()
+        .filter(|route| !existing.iter().any(|have| have.name == route.name))
+        .collect()
+}
+
 /// Decide which subdomain a (re)install should apply. An explicit, non-empty
 /// `requested` value wins; otherwise fall back to `existing` (what the
 /// manifest already had) so an update that omits the field preserves the
@@ -6810,6 +6832,39 @@ impl AppsService {
         }
     }
 
+    /// After startup, add any app route Caddy is still missing: an app
+    /// whose container was down during [`Self::reconcile_app_routes`] and has
+    /// no pinned port gets its route once Docker publishes one (#1135).
+    ///
+    /// Additive only. It never removes or rewrites a route, so an app that
+    /// was stopped on purpose, or one whose route the operator just changed,
+    /// is left alone. Returns how many routes it added.
+    pub async fn add_missing_app_routes(&self) -> usize {
+        let api = CaddyApi::new();
+        let existing = match api.list_app_routes().await {
+            Ok(existing) => existing,
+            Err(e) => {
+                warn!("apps: ingress follow-up skipped, cannot list Caddy routes: {e}");
+                return 0;
+            }
+        };
+        let desired = self.compute_desired_routes().await;
+        let mut added = 0;
+        for route in missing_app_routes(&desired, &existing) {
+            match api.set_app_route(route).await {
+                Ok(()) => {
+                    info!(
+                        "apps: ingress follow-up added the route for '{}'",
+                        route.name
+                    );
+                    added += 1;
+                }
+                Err(e) => warn!("apps: ingress follow-up: set {} failed: {e}", route.name),
+            }
+        }
+        added
+    }
+
     /// Source-of-truth resolver for what app ingresses should exist:
     /// ask Docker about managed-labelled containers and derive the
     /// route set from their host-port mappings.
@@ -6845,9 +6900,11 @@ impl AppsService {
                 // Prefer the operator-pinned upstream port (if still
                 // published); otherwise fall back to the lowest TCP port.
                 // Pinning is what stops a multi-port app's ingress from
-                // re-deriving to the wrong port on every restart.
+                // re-deriving to the wrong port on every restart. A
+                // container that is down publishes nothing, so then the
+                // pinned port alone decides (#1135).
                 let pinned = load_ingress_host_port(&app.name).await;
-                let Some(port) = resolve_ingress_port(None, pinned, &app.ports) else {
+                let Some(port) = reconcile_ingress_port(pinned, &app.ports) else {
                     continue;
                 };
                 routes.push(AppRoute {
@@ -10792,7 +10849,8 @@ services:
     // ── resolve_ingress_port ──
 
     use super::{
-        MappedPort, parse_ingress_preferences, resolve_ingress_port, sort_and_dedup_ports,
+        AppRoute, MappedPort, missing_app_routes, parse_ingress_preferences,
+        reconcile_ingress_port, resolve_ingress_port, sort_and_dedup_ports,
     };
 
     fn port(host: u16, proto: &str) -> MappedPort {
@@ -10852,6 +10910,46 @@ services:
             resolve_ingress_port(Some(8080), Some(8080), &[port(8080, "udp")]),
             None
         );
+    }
+
+    #[test]
+    fn reconcile_keeps_a_pinned_port_while_the_container_is_down() {
+        // #1135: a stopped/restarting container publishes no ports at boot.
+        assert_eq!(reconcile_ingress_port(Some(8255), &[]), Some(8255));
+        // Nothing pinned and nothing published: still no route.
+        assert_eq!(reconcile_ingress_port(None, &[]), None);
+    }
+
+    #[test]
+    fn reconcile_follows_live_ports_when_the_container_is_up() {
+        let ports = vec![port(2300, "tcp"), port(8080, "tcp")];
+        assert_eq!(reconcile_ingress_port(Some(8080), &ports), Some(8080));
+        // A stale pin on a running container still degrades to the first TCP port.
+        assert_eq!(reconcile_ingress_port(Some(9999), &ports), Some(2300));
+        // Up, but publishing only UDP: the pin is not served, so no route.
+        assert_eq!(
+            reconcile_ingress_port(Some(8080), &[port(8080, "udp")]),
+            None
+        );
+    }
+
+    #[test]
+    fn follow_up_adds_only_routes_caddy_lacks() {
+        let route = |name: &str, host_port: u16| AppRoute {
+            name: name.to_string(),
+            host_port,
+            subdomain: None,
+        };
+        let desired = vec![route("a", 1), route("b", 2), route("c", 3)];
+        // "b" is in Caddy on another port: the follow-up leaves it alone,
+        // and "z" (not desired) is never touched either.
+        let existing = vec![route("b", 9), route("z", 4)];
+        let missing: Vec<&str> = missing_app_routes(&desired, &existing)
+            .into_iter()
+            .map(|r| r.name.as_str())
+            .collect();
+        assert_eq!(missing, vec!["a", "c"]);
+        assert!(missing_app_routes(&desired, &desired).is_empty());
     }
 
     #[test]

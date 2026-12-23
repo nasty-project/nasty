@@ -853,6 +853,23 @@ async fn main() -> anyhow::Result<()> {
         )
         .await;
 
+    // Containers that were down or restarting during that reconcile, and
+    // have no pinned port, get their route once Docker publishes a port
+    // (#1135). Additive only, and only for the first ten minutes: after
+    // that, installs and edits keep Caddy in step themselves.
+    {
+        let state = state.clone();
+        tokio::spawn(async move {
+            for delay in [30u64, 60, 120, 390] {
+                tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
+                let added = state.apps.add_missing_app_routes().await;
+                if added > 0 {
+                    info!("apps: ingress follow-up added {added} route(s)");
+                }
+            }
+        });
+    }
+
     // Recreate NASty-managed Docker networks missing from Docker (e.g.
     // after a fresh data-root); skips any whose parent interface vanished.
     {
