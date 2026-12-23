@@ -62,28 +62,24 @@ jobs:
           fi
 
       - name: Detect kernel bump
-        # Resolve the kernel version each nixpkgs rev's `linuxPackages`
-        # alias points at, and surface a delta in the PR title/body.
+        # Resolve the kernel version NASty boots at each nixpkgs rev, and
+        # surface a delta in the PR title/body.
         #
-        # `linuxPackages` is what `boot.kernelPackages` defaults to when
-        # nothing in NASty overrides it (and we don't override). It's
-        # an alias maintained inside nixpkgs that tracks the channel's
-        # default LTS, so this auto-follows when the default rolls from
-        # one LTS line to the next — no need to come back and bump a
-        # hard-coded version key here.
-        #
-        # Was previously a hard-coded `"6.18"` lookup against
-        # `kernels-org.json` (#370 reviewer noticed it'd silently break
-        # once nixpkgs flips the default LTS away from 6.18).
+        # The attribute is read from `boot.kernelPackages` in
+        # nixos/modules/bcachefs.nix (e.g. `linuxPackages_7_3`), so moving
+        # the pin needs no change here. Without a pin it falls back to
+        # `linuxPackages`, nixpkgs' default LTS alias (#370).
         id: kernel
         if: steps.update.outputs.changed == 'true'
         run: |
           set -eu
+          KERNEL_ATTR=$(grep -oE '^\s*boot\.kernelPackages\s*=\s*pkgs\.linuxPackages[a-z0-9_]*' nixos/modules/bcachefs.nix \
+            | grep -oE 'linuxPackages[a-z0-9_]*' || echo linuxPackages)
           eval_kernel_version() {
             nix eval --raw --impure --expr "
               let
                 pkgs = (builtins.getFlake \"github:NixOS/nixpkgs/$1\").legacyPackages.x86_64-linux;
-                tried = builtins.tryEval pkgs.linuxPackages.kernel.version;
+                tried = builtins.tryEval pkgs.$KERNEL_ATTR.kernel.version;
               in if tried.success then tried.value else \"unknown\"
             " 2>/dev/null || echo "unknown"
           }

@@ -21,6 +21,12 @@
 {
   boot.supportedFilesystems = [ "bcachefs" ];
 
+  # Pinned kernel series; the bcachefs DKMS module is built against it. Not
+  # `linuxPackages_latest`: a weekly nixpkgs bump would then jump to a new
+  # series before bcachefs is known to build on it. nixpkgs drops a series at
+  # end of life, so this has to move with it (7.3 is not an LTS).
+  boot.kernelPackages = pkgs.linuxPackages_7_3;
+
   # NixOS derives boot.extraModulePackages automatically from
   # boot.bcachefs.package.passthru.kernelModule — no need to set it manually.
   boot.bcachefs.package = nasty-bcachefs-tools;
