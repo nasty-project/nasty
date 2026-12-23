@@ -2673,6 +2673,83 @@ async fn effective_compose_inventory(
     })
 }
 
+/// How long a cached compose inventory may be served without asking
+/// `docker compose config` again, even when the stack fingerprint is
+/// unchanged. Bounds staleness from inputs the fingerprint cannot see
+/// (an `include:` or `env_file:` outside the stack directory).
+const INVENTORY_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// (file name, modified time, size) of every regular file directly in a
+/// compose stack directory: the compose file, `.env`, override files and
+/// any `env_file:` kept next to them.
+type StackFingerprint = Vec<(std::ffi::OsString, std::time::SystemTime, u64)>;
+
+struct CachedInventory {
+    fingerprint: StackFingerprint,
+    computed_at: std::time::Instant,
+    inventory: ComposeInventory,
+}
+
+/// Effective inventories of installed compose stacks, for the read-only
+/// listing paths (#1122). `apps.list` is polled every few seconds; running
+/// two `docker compose config` processes per stack on each poll made the
+/// Apps page slow with a few dozen stacks. Deploy, update and pull still
+/// call `effective_compose_inventory` directly.
+static INVENTORY_CACHE: std::sync::LazyLock<
+    std::sync::Mutex<HashMap<std::path::PathBuf, CachedInventory>>,
+> = std::sync::LazyLock::new(Default::default);
+
+async fn stack_fingerprint(dir: &std::path::Path) -> std::io::Result<StackFingerprint> {
+    let mut out = Vec::new();
+    let mut entries = tokio::fs::read_dir(dir).await?;
+    while let Some(entry) = entries.next_entry().await? {
+        let meta = entry.metadata().await?;
+        if meta.is_file() {
+            out.push((entry.file_name(), meta.modified()?, meta.len()));
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// `effective_compose_inventory` for an installed stack, served from
+/// `INVENTORY_CACHE` while no file in the stack directory has changed and
+/// the entry is younger than `INVENTORY_CACHE_TTL`. Failures are never
+/// cached, so a broken stack is retried (and reported) on every call.
+async fn cached_compose_inventory(
+    compose_path: &std::path::Path,
+) -> Result<ComposeInventory, AppsError> {
+    let Some(dir) = compose_path.parent() else {
+        return effective_compose_inventory(compose_path, None).await;
+    };
+    let fingerprint = match stack_fingerprint(dir).await {
+        Ok(fingerprint) => fingerprint,
+        Err(_) => return effective_compose_inventory(compose_path, None).await,
+    };
+    {
+        let cache = INVENTORY_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(hit) = cache.get(compose_path)
+            && hit.fingerprint == fingerprint
+            && hit.computed_at.elapsed() < INVENTORY_CACHE_TTL
+        {
+            return Ok(hit.inventory.clone());
+        }
+    }
+    let inventory = effective_compose_inventory(compose_path, None).await?;
+    INVENTORY_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(
+            compose_path.to_path_buf(),
+            CachedInventory {
+                fingerprint,
+                computed_at: std::time::Instant::now(),
+                inventory: inventory.clone(),
+            },
+        );
+    Ok(inventory)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct AppContainer {
     /// Service name (compose service or container name).
@@ -5381,7 +5458,7 @@ impl AppsService {
                         .ok()
                         .and_then(|content| parse_compose_inventory(&content, None));
                     let (expected_containers, images) =
-                        match effective_compose_inventory(&compose_path, None).await {
+                        match cached_compose_inventory(&compose_path).await {
                             Ok((expected, images, _)) => (Some(expected), images),
                             Err(error) => {
                                 warn!(
@@ -5583,6 +5660,22 @@ impl AppsService {
             Err(e) => return Err(AppsError::Io(e)),
         };
         if let Some(entries) = entries.as_mut() {
+            // One container listing for every stack, grouped by compose
+            // project, instead of a Docker call per stack (#1122).
+            let mut project_filter = HashMap::new();
+            project_filter.insert(
+                "label".to_string(),
+                vec!["com.docker.compose.project".to_string()],
+            );
+            let mut containers_by_project = group_by_compose_project(
+                self.docker()?
+                    .list_containers(Some(ListContainersOptions {
+                        all: true,
+                        filters: Some(project_filter),
+                        ..Default::default()
+                    }))
+                    .await?,
+            );
             while let Some(entry) = entries.next_entry().await.map_err(AppsError::Io)? {
                 if !entry.path().is_dir() {
                     continue;
@@ -5599,23 +5692,9 @@ impl AppsService {
                 if !compose_path.exists() {
                     continue;
                 }
-                let (expected_containers, _, _) =
-                    effective_compose_inventory(&compose_path, None).await?;
+                let (expected_containers, _, _) = cached_compose_inventory(&compose_path).await?;
 
-                // Find all containers from this compose project
-                let mut pf = HashMap::new();
-                pf.insert(
-                    "label".to_string(),
-                    vec![format!("com.docker.compose.project={name}")],
-                );
-                let compose_containers = self
-                    .docker()?
-                    .list_containers(Some(ListContainersOptions {
-                        all: true,
-                        filters: Some(pf),
-                        ..Default::default()
-                    }))
-                    .await?;
+                let compose_containers = containers_by_project.remove(&name).unwrap_or_default();
 
                 // Collect all containers, ports, and derive overall status
                 let mut containers = Vec::new();
@@ -8242,8 +8321,6 @@ fn format_memory_limit(bytes: u64) -> String {
     }
 }
 
-/// Convert a Unix timestamp (seconds) to a simple ISO 8601-ish string.
-/// Extract host→container port mappings from a container summary.
 /// Stable order for `network_list` (#1123): NASty-managed networks first,
 /// then by name; each network's attached containers by name. Docker's
 /// list order and the container map behind `attached_apps` are not
@@ -8260,6 +8337,28 @@ fn sort_network_summaries(networks: &mut [NetworkSummary]) {
     });
 }
 
+/// Group containers by their `com.docker.compose.project` label, keeping
+/// Docker's order within each project. Containers without the label are
+/// dropped.
+fn group_by_compose_project(
+    containers: Vec<bollard::models::ContainerSummary>,
+) -> HashMap<String, Vec<bollard::models::ContainerSummary>> {
+    let mut out: HashMap<String, Vec<_>> = HashMap::new();
+    for c in containers {
+        let Some(project) = c
+            .labels
+            .as_ref()
+            .and_then(|l| l.get("com.docker.compose.project"))
+            .cloned()
+        else {
+            continue;
+        };
+        out.entry(project).or_default().push(c);
+    }
+    out
+}
+
+/// Extract host→container port mappings from a container summary.
 fn extract_ports(c: &bollard::models::ContainerSummary) -> Vec<MappedPort> {
     let mut ports = Vec::new();
     if let Some(ref p) = c.ports {
@@ -8370,6 +8469,7 @@ fn accumulate_stats(out: &mut AppStats, frame: &bollard::models::ContainerStatsR
     }
 }
 
+/// Convert a Unix timestamp (seconds) to a simple ISO 8601-ish string.
 fn chrono_from_timestamp(ts: i64) -> String {
     if ts <= 0 {
         return String::new();
@@ -9584,6 +9684,69 @@ services:
         assert_eq!(names(&a), ["iot", "lan", "bridge", "zeta"]);
         assert_eq!(names(&a), names(&b));
         assert_eq!(a[2].attached_apps, ["db", "web"]);
+    }
+
+    #[test]
+    fn containers_are_grouped_by_compose_project_in_order() {
+        use super::group_by_compose_project;
+        use bollard::models::ContainerSummary;
+        let c = |id: &str, project: Option<&str>| ContainerSummary {
+            id: Some(id.into()),
+            labels: project
+                .map(|p| [("com.docker.compose.project".to_string(), p.to_string())].into()),
+            ..Default::default()
+        };
+        let grouped = group_by_compose_project(vec![
+            c("a1", Some("alpha")),
+            c("b1", Some("beta")),
+            c("x", None),
+            c("a2", Some("alpha")),
+        ]);
+        let ids =
+            |p: &str| -> Vec<String> { grouped[p].iter().map(|c| c.id.clone().unwrap()).collect() };
+        assert_eq!(grouped.len(), 2);
+        assert_eq!(ids("alpha"), ["a1", "a2"]);
+        assert_eq!(ids("beta"), ["b1"]);
+    }
+
+    #[tokio::test]
+    async fn compose_inventory_cache_follows_the_stack_files() {
+        use super::{
+            CachedInventory, INVENTORY_CACHE, cached_compose_inventory, stack_fingerprint,
+        };
+        let dir = unique_tmp("inventory-cache");
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        let compose = dir.join("docker-compose.yml");
+        std::fs::write(&compose, "services: {web: {image: nginx}}\n").unwrap();
+        std::fs::write(dir.join(".env"), "TAG=1\n").unwrap();
+
+        let before = stack_fingerprint(&dir).await.unwrap();
+        // Only regular files directly in the stack directory count.
+        assert_eq!(before.len(), 2);
+        assert_eq!(stack_fingerprint(&dir).await.unwrap(), before);
+        std::fs::write(dir.join(".env"), "TAG=22\n").unwrap();
+        assert_ne!(stack_fingerprint(&dir).await.unwrap(), before);
+
+        // A fresh entry with the current fingerprint is served without
+        // running `docker compose config`.
+        let cached = (
+            vec!["web".to_string()],
+            vec!["nginx".to_string()],
+            Default::default(),
+        );
+        let fingerprint = stack_fingerprint(&dir).await.unwrap();
+        INVENTORY_CACHE.lock().unwrap().insert(
+            compose.clone(),
+            CachedInventory {
+                fingerprint,
+                computed_at: std::time::Instant::now(),
+                inventory: cached.clone(),
+            },
+        );
+        let (names, images, _) = cached_compose_inventory(&compose).await.unwrap();
+        assert_eq!((names, images), (cached.0, cached.1));
+        INVENTORY_CACHE.lock().unwrap().remove(&compose);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[tokio::test]
