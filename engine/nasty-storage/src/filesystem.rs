@@ -6395,6 +6395,9 @@ async fn read_fs_devices(uuid: &str, device_paths: &[String]) -> Vec<FilesystemD
             Some((idx, rot == "1" || rot == "true"))
         })
         .collect();
+    // show-super is empty when it can't run, e.g. an encrypted pool after an
+    // engine restart (no key in the engine's keyring); mounted rows then fall
+    // back to sysfs `dev-N/rotational`, which holds the same superblock value.
     let rotational_of = |slot: Option<u32>| slot.and_then(|i| rotational_by_slot.get(&i).copied());
 
     let mut devices: Vec<FilesystemDevice> = Vec::new();
@@ -6420,7 +6423,7 @@ async fn read_fs_devices(uuid: &str, device_paths: &[String]) -> Vec<FilesystemD
                 data_allowed: sy.data_allowed.clone(),
                 has_data: sy.has_data.clone(),
                 discard: sy.discard,
-                rotational: rotational_of(sy.member_index),
+                rotational: rotational_of(sy.member_index).or(sy.rotational),
                 read_errors: sy.read_errors,
                 write_errors: sy.write_errors,
                 checksum_errors: sy.checksum_errors,
@@ -6479,7 +6482,7 @@ async fn read_fs_devices(uuid: &str, device_paths: &[String]) -> Vec<FilesystemD
                     data_allowed: m.data_allowed.clone(),
                     has_data: m.has_data.clone(),
                     discard: m.discard,
-                    rotational: rotational_of(m.member_index),
+                    rotational: rotational_of(m.member_index).or(m.rotational),
                     read_errors: m.read_errors,
                     write_errors: m.write_errors,
                     checksum_errors: m.checksum_errors,
@@ -6537,7 +6540,7 @@ async fn read_fs_devices(uuid: &str, device_paths: &[String]) -> Vec<FilesystemD
             data_allowed: m.data_allowed.clone(),
             has_data: m.has_data.clone(),
             discard: m.discard,
-            rotational: rotational_of(m.member_index),
+            rotational: rotational_of(m.member_index).or(m.rotational),
             read_errors: m.read_errors,
             write_errors: m.write_errors,
             checksum_errors: m.checksum_errors,
@@ -6620,6 +6623,9 @@ struct DeviceSysfs {
     data_allowed: Option<String>,
     has_data: Option<String>,
     discard: Option<bool>,
+    /// `dev-N/rotational`: the superblock member's flag, the same value
+    /// `show-super -f members_v2` prints, but readable without the key.
+    rotational: Option<bool>,
 }
 
 /// Match persistent mount-source aliases to sysfs's live kernel paths.
@@ -6739,6 +6745,9 @@ async fn read_device_sysfs(uuid: &str) -> Vec<DeviceSysfs> {
                 None => read_sysfs_attr(&dir, "has_data").await,
             },
             discard: read_sysfs_attr(&dir, "discard")
+                .await
+                .map(|s| s == "1" || s == "true"),
+            rotational: read_sysfs_attr(&dir, "rotational")
                 .await
                 .map(|s| s == "1" || s == "true"),
         });
