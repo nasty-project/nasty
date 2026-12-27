@@ -3238,7 +3238,8 @@ impl FilesystemService {
                 .map(|error| format!("; rollback unmount also failed: {error}"))
                 .unwrap_or_default();
             return Err(FilesystemError::CommandFailed(format!(
-                "mounted filesystem UUID did not match expected UUID {uuid}{suffix}"
+                "mounted filesystem UUID did not match expected UUID {uuid} (found {}){suffix}",
+                mounted_uuid.as_deref().unwrap_or("none")
             )));
         }
 
@@ -7025,8 +7026,10 @@ async fn read_bcachefs_mounts() -> Result<HashMap<String, Vec<String>>, Filesyst
 /// Tries blkid first (works when unmounted), falls back to lsblk (works when mounted).
 /// bcachefs 1.38+ can make blkid fail on mounted devices.
 async fn get_fs_uuid(device: &str) -> Option<String> {
-    // Try blkid first
-    if let Ok(output) = cmd::run_ok("blkid", &["-s", "UUID", "-o", "value", device]).await {
+    // Try blkid first. `-p` probes the superblock itself instead of the
+    // blkid cache, which can still hold the UUID of a device's previous
+    // filesystem right after a re-format and fail identity checks.
+    if let Ok(output) = cmd::run_ok("blkid", &["-p", "-s", "UUID", "-o", "value", device]).await {
         let uuid = output.trim().to_string();
         if !uuid.is_empty() {
             return Some(uuid);
