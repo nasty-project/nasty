@@ -674,7 +674,7 @@ pkgs.testers.runNixOSTest {
 
     machine.start(allow_reboot=True)
 
-    machine.succeed("nasty-top --version | grep -Fq '0.0.11'")
+    machine.succeed("nasty-top --version | grep -Fq '0.0.12'")
     # nasty-run detaches long jobs into their own unit, outside nasty-engine,
     # so they survive the WebUI terminal closing and engine restarts.
     started = machine.succeed("cd /tmp && nasty-run -n smoke-job sleep 300")
