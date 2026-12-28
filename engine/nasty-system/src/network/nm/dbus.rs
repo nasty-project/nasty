@@ -472,8 +472,14 @@ const MANAGED_KEYS: &[(&str, &[&str])] = &[
 /// and NM's stored dict `b`. Unmanaged sections and keys are ignored;
 /// see `MANAGED_KEYS`.
 fn diff_sections(a: &SettingsDict, b: &SettingsDict) -> Vec<String> {
+    // NM stores no ipv4/ipv6 for a port (a profile with a controller), so the
+    // `method=disabled` NASty writes there would read as drift on every apply.
+    let port = a
+        .get("connection")
+        .is_some_and(|c| c.contains_key("controller"));
     MANAGED_KEYS
         .iter()
+        .filter(|(section, _)| !(port && matches!(*section, "ipv4" | "ipv6")))
         .filter(|(section, keys)| section_changed(section, keys, a.get(*section), b.get(*section)))
         .map(|(section, _)| (*section).to_string())
         .collect()
@@ -996,6 +1002,41 @@ mod tests {
                 p.id, d.to_update
             );
         }
+    }
+
+    #[test]
+    fn diff_ignores_ip_sections_nm_drops_from_ports() {
+        // NM 1.56 keeps no ipv4/ipv6 on a port: a bond member, or a bond
+        // that is itself a bridge port. Seen on a live bond0-in-br0 box.
+        let disabled = NmIpSettings {
+            method: NmIpMethod::Disabled,
+            ..Default::default()
+        };
+        let mut member = ethernet_profile("nasty-ens19");
+        member.controller = Some("bond0".into());
+        member.port_type = Some("bond".into());
+        let mut bond = bond_profile();
+        bond.controller = Some("br0".into());
+        bond.port_type = Some("bridge".into());
+        for mut p in [member, bond] {
+            p.ipv4 = disabled.clone();
+            p.ipv6 = disabled.clone();
+            let mut s = as_nm_reports_it(&p);
+            s.remove("ipv4");
+            s.remove("ipv6");
+            let d = compute_diff(std::slice::from_ref(&p), &[existing(&p.id, s)]);
+            assert_eq!(d.summary.unchanged, 1, "{}: {:?}", p.id, d.to_update);
+        }
+        // A standalone link that lost its IP sections is still drift.
+        let p = ethernet_profile("nasty-eth0");
+        let mut s = as_nm_reports_it(&p);
+        s.remove("ipv4");
+        assert_eq!(
+            compute_diff(std::slice::from_ref(&p), &[existing(&p.id, s)])
+                .summary
+                .update,
+            1
+        );
     }
 
     #[test]
