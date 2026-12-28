@@ -255,10 +255,11 @@ impl NmDbusClient {
         Ok(None)
     }
 
-    /// Activate a connection on a device. Idempotent for NM:
-    /// activating an already-active connection is a no-op (NM returns
-    /// the existing ActiveConnection). Use `find_device_by_name` to
-    /// resolve the device path first.
+    /// Activate a connection on a device. NOT idempotent: on a device
+    /// already running this profile NM deactivates and re-activates it,
+    /// which drops the link (#1121) — `apply_profiles` checks the applied
+    /// profile first. Use `find_device_by_name` to resolve the device
+    /// path first.
     pub async fn activate_connection(
         &self,
         connection: &OwnedObjectPath,
@@ -276,17 +277,22 @@ impl NmDbusClient {
             .map_err(|e| format!("activate_connection: {e}"))
     }
 
-    /// Updating an active controller by ActivateConnection tears down its
-    /// externally attached VM ports. Prefer NM's in-place update when this
-    /// device is already running the same profile. Unsupported changes still
-    /// use the normal activation path (e.g. genuinely changed topology).
+    /// Updating an active profile by ActivateConnection takes its link
+    /// down: a bridge loses its externally attached VM ports, a bond or
+    /// NIC drops traffic (#1121). Prefer NM's in-place Reapply when this
+    /// device is already running the same profile, whatever its type.
+    /// Changes NM cannot reapply (e.g. genuinely changed topology) fall
+    /// back to the normal activation path.
+    ///
+    /// Returns `true` when the profile was (re)activated, `false` when it
+    /// was reapplied in place without taking the link down.
     async fn apply_connection(
         &self,
         profile: &NmConnection,
         connection: &OwnedObjectPath,
         device: &OwnedObjectPath,
-    ) -> Result<(), String> {
-        if profile.conn_type == NmConnectionType::Bridge && device.as_str() != "/" {
+    ) -> Result<bool, String> {
+        if device.as_str() != "/" {
             let proxy = DeviceProxy::builder(&self.conn)
                 .path(device.clone())
                 .build()
@@ -296,7 +302,7 @@ impl NmDbusClient {
                 && read_string(&applied, "connection", "uuid").as_deref() == Some(&profile.uuid)
             {
                 match proxy.reapply(to_settings_dict(profile), version, 0).await {
-                    Ok(()) => return Ok(()),
+                    Ok(()) => return Ok(false),
                     Err(error) => tracing::warn!(
                         "profile '{}' cannot be reapplied in place: {error}; activating",
                         profile.id
@@ -306,7 +312,23 @@ impl NmDbusClient {
         }
         self.activate_connection(connection, device)
             .await
-            .map(|_| ())
+            .map(|_| true)
+    }
+
+    /// UUID of the profile currently applied on `device`, or `None` when
+    /// the device is not activated (NM refuses `GetAppliedConnection`
+    /// then) or cannot be queried.
+    async fn applied_uuid(&self, device: &OwnedObjectPath) -> Option<String> {
+        if device.as_str() == "/" {
+            return None;
+        }
+        let proxy = DeviceProxy::builder(&self.conn)
+            .path(device.clone())
+            .build()
+            .await
+            .ok()?;
+        let (applied, _version) = proxy.get_applied_connection(0).await.ok()?;
+        read_string(&applied, "connection", "uuid")
     }
 }
 
@@ -401,46 +423,129 @@ pub fn compute_diff(desired: &[NmConnection], existing: &[NmExisting]) -> NmDiff
     out
 }
 
-/// Names of top-level sections that differ between two settings dicts.
-/// We compare section-by-section by serialized representation —
-/// sidesteps the `OwnedVariant` equality awkwardness and is enough
-/// signal for change detection.
+/// Every key `to_settings_dict` can emit, by section. Change detection
+/// looks at these and nothing else (#1121).
+///
+/// `GetSettings` returns far more than NASty writes: NM fills in
+/// sections NASty never sets (`proxy`, `ethtool`, ...) and keys like
+/// `ipv6.addr-gen-mode`, `connection.timestamp` or the legacy
+/// `ipv4.addresses` mirror of `address-data`. Comparing whole sections
+/// meant every existing profile looked "updated" on every apply, so
+/// every engine start rewrote and re-activated every profile, bouncing
+/// bonds and bridges. Restricting the comparison to managed keys keeps
+/// a real removal visible (a dropped static address is a managed key
+/// going away) while ignoring NM's own bookkeeping.
+const MANAGED_KEYS: &[(&str, &[&str])] = &[
+    (
+        "connection",
+        &[
+            "id",
+            "uuid",
+            "type",
+            "interface-name",
+            "autoconnect",
+            "controller",
+            "port-type",
+        ],
+    ),
+    ("bond", &["options"]),
+    (
+        "bridge",
+        &["stp", "forward-delay", "multicast-snooping", "mac-address"],
+    ),
+    ("vlan", &["parent", "id"]),
+    ("macvlan", &["parent", "mode"]),
+    ("infiniband", &["transport-mode", "mtu"]),
+    ("802-3-ethernet", &["mtu", "cloned-mac-address"]),
+    ("sriov", &["total-vfs", "vfs"]),
+    (
+        "ipv4",
+        &["method", "address-data", "gateway", "dns", "route-data"],
+    ),
+    (
+        "ipv6",
+        &["method", "address-data", "gateway", "dns", "route-data"],
+    ),
+];
+
+/// Names of managed sections that differ between the desired dict `a`
+/// and NM's stored dict `b`. Unmanaged sections and keys are ignored;
+/// see `MANAGED_KEYS`.
 fn diff_sections(a: &SettingsDict, b: &SettingsDict) -> Vec<String> {
-    let mut sections: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
-    sections.extend(a.keys().map(String::as_str));
-    sections.extend(b.keys().map(String::as_str));
-    sections
-        .into_iter()
-        .filter(|s| section_changed(a.get(*s), b.get(*s)))
-        .map(String::from)
+    MANAGED_KEYS
+        .iter()
+        .filter(|(section, keys)| section_changed(section, keys, a.get(*section), b.get(*section)))
+        .map(|(section, _)| (*section).to_string())
         .collect()
 }
 
 fn section_changed(
+    section: &str,
+    keys: &[&str],
     a: Option<&HashMap<String, OwnedVariant>>,
     b: Option<&HashMap<String, OwnedVariant>>,
 ) -> bool {
+    keys.iter().any(|key| {
+        let va = a.and_then(|s| managed_value(s, key));
+        let vb = b.and_then(|s| managed_value(s, key));
+        !managed_value_eq(section, key, va, vb)
+    })
+}
+
+/// Look up a managed key, accepting the pre-1.46 NM spelling for the
+/// controller keys (`master` / `slave-type`), which some NM versions
+/// still report instead of, or as well as, the new names.
+fn managed_value<'s>(
+    section: &'s HashMap<String, OwnedVariant>,
+    key: &str,
+) -> Option<&'s OwnedVariant> {
+    section.get(key).or_else(|| match key {
+        "controller" => section.get("master"),
+        "port-type" => section.get("slave-type"),
+        _ => None,
+    })
+}
+
+/// Compare one managed key. A key missing on one side matches when the
+/// other side holds NM's default for it: `GetSettings` leaves out
+/// properties at their default, while `to_settings_dict` writes some
+/// defaults explicitly (`autoconnect=true`, `stp=true`, ...).
+fn managed_value_eq(
+    section: &str,
+    key: &str,
+    a: Option<&OwnedVariant>,
+    b: Option<&OwnedVariant>,
+) -> bool {
     match (a, b) {
-        (None, None) => false,
-        (Some(_), None) | (None, Some(_)) => true,
-        (Some(a), Some(b)) => {
-            // Compare keys-and-values via Debug repr — `OwnedVariant`
-            // doesn't impl `Eq`, but its Debug is stable and includes
-            // the variant + payload.  A real variant-walker would be
-            // tighter; this is good enough for change detection.
-            if a.len() != b.len() {
-                return true;
-            }
-            for (k, va) in a {
-                let Some(vb) = b.get(k) else {
-                    return true;
-                };
-                if format!("{va:?}") != format!("{vb:?}") {
-                    return true;
-                }
-            }
-            false
+        (None, None) => true,
+        (Some(v), None) | (None, Some(v)) => is_nm_default(section, key, v),
+        (Some(a), Some(b)) if section == "bond" && key == "options" => {
+            // NASty only sets `mode`; NM may add normalized options of
+            // its own (e.g. `miimon`), which are not drift.
+            bond_mode(a) == bond_mode(b)
         }
+        (Some(a), Some(b)) => **a == **b,
+    }
+}
+
+fn bond_mode(v: &OwnedVariant) -> Option<String> {
+    let options = HashMap::<String, String>::try_from(v.try_clone().ok()?).ok()?;
+    options.get("mode").cloned()
+}
+
+/// True when `v` is the value NM reports a missing key as: its
+/// property default, or an empty string/array.
+fn is_nm_default(section: &str, key: &str, v: &OwnedVariant) -> bool {
+    use zbus::Variant;
+    match (section, key, &**v) {
+        ("connection", "autoconnect", Variant::Bool(b)) => *b,
+        ("bridge", "stp" | "multicast-snooping", Variant::Bool(b)) => *b,
+        ("bridge", "forward-delay", Variant::U32(n)) => *n == 15,
+        (_, "mtu" | "total-vfs" | "id" | "mode", Variant::U32(n)) => *n == 0,
+        (_, _, Variant::Str(s)) => s.is_empty(),
+        (_, _, Variant::Array(a)) => a.is_empty(),
+        (_, _, Variant::Dict(d)) => d.iter().next().is_none(),
+        _ => false,
     }
 }
 
@@ -458,9 +563,10 @@ pub struct NmApplyOutcome {
     pub updated: Vec<String>,
     pub deleted: Vec<String>,
     pub unchanged: Vec<String>,
-    /// Connection IDs successfully activated this apply. Subset of
-    /// `added ∪ updated ∪ unchanged` — we only activate enabled
-    /// connections that have a matching NM-managed device.
+    /// Connection IDs successfully activated or reapplied this apply.
+    /// Subset of `added ∪ updated ∪ unchanged` — we only activate enabled
+    /// connections that have a matching NM-managed device, and skip
+    /// unchanged ones that are already active on it.
     pub activated: Vec<String>,
     /// Per-id error map. Empty on full success. The apply is best-
     /// effort — one failed connection doesn't abort the rest.
@@ -469,9 +575,10 @@ pub struct NmApplyOutcome {
 
 /// Apply a desired profile set to NM.  Computes the diff against the
 /// current `nasty-*` connections, then issues `AddConnection` /
-/// `Update` / `Delete` calls.  After Add/Update, activates each
-/// enabled connection on its matching device (idempotent — NM no-ops
-/// when the connection is already the active one for the device).
+/// `Update` / `Delete` calls.  Then activates each enabled connection
+/// on its matching device, except unchanged ones the device is already
+/// running — NM does NOT no-op ActivateConnection on an active profile;
+/// it bounces the link (#1121).
 pub async fn apply_profiles(
     client: &NmDbusClient,
     desired: &[NmConnection],
@@ -487,7 +594,9 @@ pub async fn apply_profiles(
     // order so masters get activated before their members would
     // — though NM tolerates either order via the `controller` field
     // on the port profile.
-    let mut activate_targets: Vec<(&NmConnection, OwnedObjectPath)> = Vec::new();
+    // The flag is true for added/updated profiles; unchanged ones are
+    // only activated when they are not already up (see below).
+    let mut activate_targets: Vec<(&NmConnection, OwnedObjectPath, bool)> = Vec::new();
 
     for d in desired {
         match existing_by_id.get(d.id.as_str()) {
@@ -497,7 +606,7 @@ pub async fn apply_profiles(
                     Ok(path) => {
                         outcome.added.push(d.id.clone());
                         if d.autoconnect {
-                            activate_targets.push((d, path));
+                            activate_targets.push((d, path, true));
                         }
                     }
                     Err(e) => {
@@ -512,7 +621,7 @@ pub async fn apply_profiles(
                         Ok(()) => {
                             outcome.updated.push(d.id.clone());
                             if d.autoconnect {
-                                activate_targets.push((d, existing_conn.path.clone()));
+                                activate_targets.push((d, existing_conn.path.clone(), true));
                             }
                         }
                         Err(e) => {
@@ -522,7 +631,7 @@ pub async fn apply_profiles(
                 } else {
                     outcome.unchanged.push(d.id.clone());
                     if d.autoconnect {
-                        activate_targets.push((d, existing_conn.path.clone()));
+                        activate_targets.push((d, existing_conn.path.clone(), false));
                     }
                 }
             }
@@ -543,7 +652,15 @@ pub async fn apply_profiles(
 
     // Software devices may not exist until activation. Passing `/` lets NM
     // create them from the profile; physical NICs still require an exact match.
-    for (profile, conn_path) in &activate_targets {
+    //
+    // An unchanged profile that its device already has applied is left
+    // alone: ActivateConnection on an active bond or ethernet profile is
+    // not a no-op, it tears the link down and brings it back (#1121).
+    // `reactivated` records links taken down in this pass, so a port
+    // whose controller (or a VLAN whose parent) was just reactivated is
+    // still brought back up.
+    let mut reactivated: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for (profile, conn_path, changed) in &activate_targets {
         let id = &profile.id;
         let device = match client.find_device_by_name(&profile.interface_name).await {
             Ok(device) => {
@@ -560,8 +677,20 @@ pub async fn apply_profiles(
                 continue;
             }
         };
+        if !changed {
+            let applied = client.applied_uuid(&device).await;
+            if !needs_activation(profile, applied.as_deref(), &reactivated) {
+                tracing::debug!("profile '{id}' already active on its device; leaving it up");
+                continue;
+            }
+        }
         match client.apply_connection(profile, conn_path, &device).await {
-            Ok(_active) => outcome.activated.push(id.clone()),
+            Ok(was_reactivated) => {
+                if was_reactivated {
+                    reactivated.insert(profile.interface_name.as_str());
+                }
+                outcome.activated.push(id.clone());
+            }
             Err(e) => {
                 outcome.errors.insert(id.clone(), format!("activate: {e}"));
             }
@@ -569,6 +698,31 @@ pub async fn apply_profiles(
     }
 
     Ok(outcome)
+}
+
+/// Whether an unchanged profile has to be activated. It does when its
+/// device is not running it, or when a link it depends on (its
+/// controller, or the parent of a VLAN/macvlan) was reactivated earlier
+/// in the same pass and may have taken it down.
+fn needs_activation(
+    profile: &NmConnection,
+    applied_uuid: Option<&str>,
+    reactivated: &std::collections::HashSet<&str>,
+) -> bool {
+    if applied_uuid != Some(profile.uuid.as_str()) {
+        return true;
+    }
+    let parent = match &profile.type_specific {
+        super::NmTypeSpecific::Vlan { parent, .. }
+        | super::NmTypeSpecific::Macvlan { parent, .. } => Some(parent.as_str()),
+        _ => None,
+    };
+    profile
+        .controller
+        .as_deref()
+        .into_iter()
+        .chain(parent)
+        .any(|dep| reactivated.contains(dep))
 }
 
 fn activation_device(
@@ -649,6 +803,38 @@ mod tests {
         }
     }
 
+    #[test]
+    fn unchanged_active_profiles_are_not_reactivated() {
+        let none = std::collections::HashSet::new();
+        let p = bond_profile();
+        assert!(!needs_activation(&p, Some(&p.uuid), &none));
+        // Down, or running some other profile: bring it up.
+        assert!(needs_activation(&p, None, &none));
+        assert!(needs_activation(&p, Some("other-uuid"), &none));
+    }
+
+    #[test]
+    fn unchanged_dependents_follow_a_reactivated_link() {
+        let mut port = ethernet_profile("nasty-eth0");
+        port.controller = Some("bond0".into());
+        port.port_type = Some("bond".into());
+        let vlan = NmConnection {
+            conn_type: NmConnectionType::Vlan,
+            interface_name: "bond0.10".into(),
+            type_specific: NmTypeSpecific::Vlan {
+                parent: "bond0".into(),
+                id: 10,
+            },
+            ..ethernet_profile("nasty-bond0.10")
+        };
+        let bond_down: std::collections::HashSet<&str> = ["bond0"].into();
+        let other_down: std::collections::HashSet<&str> = ["br9"].into();
+        for p in [&port, &vlan] {
+            assert!(needs_activation(p, Some(&p.uuid), &bond_down), "{}", p.id);
+            assert!(!needs_activation(p, Some(&p.uuid), &other_down), "{}", p.id);
+        }
+    }
+
     fn ethernet_profile(id: &str) -> NmConnection {
         NmConnection {
             sriov_num_vfs: None,
@@ -715,6 +901,174 @@ mod tests {
         assert_eq!(d.summary.unchanged, 1);
         assert_eq!(d.summary.update, 0);
         assert!(d.to_update.is_empty());
+    }
+
+    fn ov<T: Into<zbus::Variant<'static>>>(v: T) -> OwnedVariant {
+        OwnedVariant::try_from(v.into()).unwrap()
+    }
+
+    fn existing(id: &str, settings: SettingsDict) -> NmExisting {
+        NmExisting {
+            path: OwnedObjectPath::try_from("/org/freedesktop/NetworkManager/Settings/1").unwrap(),
+            id: id.into(),
+            settings,
+        }
+    }
+
+    fn bond_profile() -> NmConnection {
+        NmConnection {
+            conn_type: NmConnectionType::Bond,
+            interface_name: "bond0".into(),
+            mtu: Some(9000),
+            ipv4: NmIpSettings {
+                method: NmIpMethod::Manual,
+                addresses: vec!["10.0.0.5/24".into(), "10.0.1.5/24".into()],
+                gateway: Some("10.0.0.1".into()),
+                dns: vec!["10.0.0.53".into()],
+                ..Default::default()
+            },
+            type_specific: NmTypeSpecific::Bond {
+                mode: "802.3ad".into(),
+            },
+            ..ethernet_profile("nasty-bond0")
+        }
+    }
+
+    fn bridge_port_profile() -> NmConnection {
+        NmConnection {
+            conn_type: NmConnectionType::Bridge,
+            interface_name: "br0".into(),
+            controller: None,
+            type_specific: NmTypeSpecific::Bridge {
+                stp: true,
+                forward_delay: None,
+            },
+            ..ethernet_profile("nasty-br0")
+        }
+    }
+
+    /// What NM's `GetSettings` hands back for a profile NASty wrote:
+    /// default-valued keys dropped, NM's own sections and keys added.
+    fn as_nm_reports_it(p: &NmConnection) -> SettingsDict {
+        let mut s = to_settings_dict(p);
+        let conn = s.get_mut("connection").unwrap();
+        conn.remove("autoconnect");
+        conn.insert("timestamp".into(), ov(1_766_300_000u64));
+        conn.insert("permissions".into(), ov(Vec::<String>::new()));
+        if let Some(bridge) = s.get_mut("bridge") {
+            bridge.remove("stp");
+            bridge.insert("priority".into(), ov(32768u32));
+        }
+        if let Some(bond) = s.get_mut("bond") {
+            let mut options = HashMap::<String, String>::new();
+            options.insert("mode".into(), "802.3ad".into());
+            options.insert("miimon".into(), "100".into());
+            bond.insert("options".into(), ov(options));
+        }
+        let v4 = s.get_mut("ipv4").unwrap();
+        v4.insert("addresses".into(), ov(vec![vec![0u32, 24, 0]]));
+        v4.insert("dns-search".into(), ov(Vec::<String>::new()));
+        let v6 = s.get_mut("ipv6").unwrap();
+        v6.insert("addr-gen-mode".into(), ov(1i32));
+        s.insert("proxy".into(), HashMap::new());
+        let mut eth = s.remove("802-3-ethernet").unwrap_or_default();
+        eth.insert("auto-negotiate".into(), ov(false));
+        s.insert("802-3-ethernet".into(), eth);
+        s
+    }
+
+    #[test]
+    fn diff_ignores_nm_defaults_and_bookkeeping() {
+        // #1121: NM's view of an untouched profile must read as unchanged,
+        // or every engine start re-activates (and bounces) every link.
+        for p in [
+            ethernet_profile("nasty-eth0"),
+            bond_profile(),
+            bridge_port_profile(),
+        ] {
+            let d = compute_diff(
+                std::slice::from_ref(&p),
+                &[existing(&p.id, as_nm_reports_it(&p))],
+            );
+            assert_eq!(
+                d.summary.unchanged, 1,
+                "{} flagged as changed: {:?}",
+                p.id, d.to_update
+            );
+        }
+    }
+
+    #[test]
+    fn diff_accepts_legacy_controller_keys() {
+        let mut p = ethernet_profile("nasty-eth0");
+        p.controller = Some("bond0".into());
+        p.port_type = Some("bond".into());
+        let mut s = as_nm_reports_it(&p);
+        let conn = s.get_mut("connection").unwrap();
+        let controller = conn.remove("controller").unwrap();
+        let port_type = conn.remove("port-type").unwrap();
+        conn.insert("master".into(), controller);
+        conn.insert("slave-type".into(), port_type);
+        let d = compute_diff(&[p.clone()], &[existing(&p.id, s)]);
+        assert_eq!(d.summary.unchanged, 1, "{:?}", d.to_update);
+    }
+
+    #[test]
+    fn diff_flags_removed_address_mtu_and_bond_mode() {
+        let desired = bond_profile();
+
+        let mut extra_addr = bond_profile();
+        extra_addr.ipv4.addresses.push("10.0.2.5/24".into());
+        let mut old_mtu = bond_profile();
+        old_mtu.mtu = Some(1500);
+        let mut no_gateway_desired = bond_profile();
+        no_gateway_desired.ipv4.gateway = None;
+
+        let cases = [
+            (desired.clone(), extra_addr, "ipv4"),
+            (desired.clone(), old_mtu, "802-3-ethernet"),
+            (no_gateway_desired, desired.clone(), "ipv4"),
+        ];
+        for (want, have, section) in cases {
+            let d = compute_diff(
+                std::slice::from_ref(&want),
+                &[existing(&want.id, as_nm_reports_it(&have))],
+            );
+            assert_eq!(d.summary.update, 1, "expected a change in {section}");
+            assert!(
+                d.to_update[0]
+                    .changed_sections
+                    .contains(&section.to_string()),
+                "expected {section}; got {:?}",
+                d.to_update[0].changed_sections
+            );
+        }
+
+        let mut s = as_nm_reports_it(&desired);
+        let mut options = HashMap::<String, String>::new();
+        options.insert("mode".into(), "active-backup".into());
+        s.get_mut("bond")
+            .unwrap()
+            .insert("options".into(), ov(options));
+        let d = compute_diff(std::slice::from_ref(&desired), &[existing(&desired.id, s)]);
+        assert_eq!(d.to_update[0].changed_sections, vec!["bond".to_string()]);
+    }
+
+    #[test]
+    fn diff_flags_non_default_autoconnect_and_stp_drift() {
+        // Missing-means-default must not hide a real change: NM holding
+        // autoconnect=false or stp=false while NASty wants true.
+        let p = bridge_port_profile();
+        let mut s = as_nm_reports_it(&p);
+        s.get_mut("connection")
+            .unwrap()
+            .insert("autoconnect".into(), ov(false));
+        s.get_mut("bridge").unwrap().insert("stp".into(), ov(false));
+        let d = compute_diff(std::slice::from_ref(&p), &[existing(&p.id, s)]);
+        assert_eq!(
+            d.to_update[0].changed_sections,
+            vec!["connection".to_string(), "bridge".to_string()]
+        );
     }
 
     #[test]
