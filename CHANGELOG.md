@@ -1,5 +1,146 @@
 # Changelog
 
+## v0.2.0 — 2026-12-29
+
+> **This is the bcachefs 1.40 and Linux 7.3 LTS release.** NASty moves to
+> bcachefs 1.40.2, whose kernel module is now written in Rust, on the Linux 7.3
+> long-term series (supported until October 2028). Shares can point at folders
+> inside subvolumes, and Files mounts external drives and copies in the
+> background. Hard
+> disks can spin down, SES enclosures show each drive's bay, block storage
+> gets stable device identities, and engine restarts no longer interrupt
+> bonds and bridges. A security fix keeps SMB account changes away from host
+> accounts.
+
+### Headline changes
+
+- **bcachefs 1.40.2 on Linux 7.3 LTS (#1111, #1117, #1141).** The bundled
+  bcachefs moves to 1.40.2 and the kernel is pinned to the 7.3 long-term
+  series instead of following the newest one. Project quotas, `show-super`
+  and device status were adapted to 1.40's changes (#1134, #1137, #1140).
+- **Share folders, not only subvolumes (#1077, #1078).** SMB and NFS shares
+  can point at any folder inside a subvolume, picked or created in the share
+  wizard.
+- **External drives and background copies (#1080, #1082, #1083).** Attached
+  drives that aren't part of a pool (exFAT, NTFS, FAT, ext4) can be mounted
+  read-only from Files and copied from. Copies run as background jobs with
+  progress and a per-file error list.
+- **Hard-disk spin-down (#1049, #1110).** SATA hard disks get a per-disk
+  spin-down timeout, standby is shown on the dashboard and Disks page, and
+  SMART polling no longer wakes sleeping disks.
+- **Network changes without link drops (#1121, #1126, #1144).** Engine
+  restarts leave unchanged NetworkManager profiles alone and reapply changed
+  ones in place, so bonds and bridges stay up.
+- **Persistent terminal shells (#1085, #1088).** Shells survive closing the
+  page and switch from tabs in the top bar; `nasty-run` starts long jobs that
+  outlive the WebUI terminal.
+
+### Storage and disks
+
+- Device removal runs as a background job: the request returns at once,
+  progress shows on the Operations page, and a timeout is never reported as
+  a bcachefs refusal (#1032, #1037). Force-remove refusals are reported
+  clearly and not offered again (#1065), and a drained evacuation shows as
+  ready to remove (#1066).
+- New subvolumes are prepared completely before they appear (#980).
+- Filesystem creation checks the mounted UUID without the stale `blkid`
+  cache (#1143), and single-device filesystems find their sysfs directory
+  (#1043).
+- A device's Has Data comes from live per-device usage (#1064).
+- SES enclosures show each drive's bay, with an Identify button that blinks
+  its locate LED (#374).
+- Disk temperature limits are set per disk type (#1081), and acknowledged
+  SMART attribute alerts fire again when the count grows (#1094).
+- SMART runs every 5 minutes by default, only when enabled, with a
+  configurable interval (#1057, #1076, #1110).
+- JBOD drives behind a RAID controller are listed once (#1090), NVMe SMART is
+  matched to namespace devices (#1074), and memory slots with duplicate
+  locators are listed correctly (#1073).
+- Saved spin-down timeouts are skipped on disks that no longer support one
+  (#1116).
+
+### Sharing and block storage
+
+- Every iSCSI LUN and NVMe-oF namespace gets a stable, unique identity (unit
+  serial, UUID and NGUID) stored with it, instead of one derived from the
+  subvolume ID that bcachefs can reuse (#1097, #1098, #1099).
+- iSCSI LUNs are mapped into initiator ACLs (#1096, #1100), and NVMe-oF
+  allowed hosts are linked after the subsystem is closed (#1039).
+- Time Machine shares are advertised through Avahi again (#1108).
+
+### Apps
+
+- The Apps page paints early and refreshes in parallel, and compose
+  inventories are cached and listed once per refresh (#1122, #1127).
+- Startup order edits update at once without a full page refresh (#1136,
+  #1139).
+- A pinned ingress port is kept while its container is down, and routes
+  missed at boot are added (#1135, #1138).
+- Networks and their attached apps are listed in a stable order (#1123), and
+  Edit brings the compose form into view (#1124).
+
+### Networking and access
+
+- Ports and portals bound to an address start as soon as that address
+  appears (#1084).
+- The dashboard's Network widget hides container and VM links by default,
+  and no history is kept for them (#1128, #1131).
+- Security keys work on any port of the WebUI host (#1017, #1021).
+
+### Install and Secure Boot
+
+- aarch64 boards with U-Boot can install in UEFI mode without EFI variables
+  (#1046).
+- The installer's chroot finds the target's tools (#1105).
+- The Secure Boot wizard shows the firmware mode and staged keys, and an
+  enrollment rebuild that failed is no longer reported as successful (#1112,
+  #1118).
+
+### Reliability
+
+- The WebSocket stays responsive during slow requests, and a request without
+  a reply is shown as still running, not failed (#1034, #1036).
+- Concurrent `fs.list` callers share one discovery, and a failed listing is
+  no longer shown as "no filesystems" (#1059, #1060).
+- Caddy keeps operator-supplied certificates across TLS automation updates
+  (#1058).
+- Reconcile stall alerts are based on work that can actually progress
+  (#1019).
+- Storage commands are timed in diagnostics (#1067).
+
+### Security
+
+- **GHSA-cqjp-xfmm-647j (high):** SMB user and group changes only reach
+  accounts and groups NASty created (UID/GID 3000–4000); host identities such
+  as root, admin, wheel or docker are refused. Backup profiles that read or
+  write outside `/fs` require an admin session.
+- Login and guest-unlock attempts from IPv6 are counted per /64 (#1023,
+  #1029), pending OIDC sign-ins are capped (#1025), and password checks run
+  outside the state lock (#1024).
+- Files never deletes or renames subvolume roots, and acts through pinned
+  folders instead of following swapped symlinks (#1022, #1031).
+- Dependency advisories: zbus, serde_json, lettre, url, SQLite 3.54, zstd and
+  SvelteKit 3.2 (#1035, #1044, #1048, #1070, #1093, #1102, #1103, #1142).
+
+### Platform and tools
+
+- nasty-top 0.0.12 (#1145).
+- nixpkgs (nixos-26.05) and the npm and Cargo dependencies are updated
+  (#1113, #1114, #1115).
+
+### Upgrading
+
+- **Kernel and bcachefs:** the update switches to Linux 7.3 and bcachefs
+  1.40.2. Both take effect after the reboot that follows the update.
+- **Block storage identities:** iSCSI LUNs and NVMe-oF namespaces that
+  clients already see keep their identity. Ones that are not live at upgrade
+  get a new, stored identity the first time they are exported.
+- **SMB accounts:** the SMB user and group settings no longer change host
+  accounts or groups NASty didn't create; manage those over SSH. The SMB user
+  list shows NASty-managed users only.
+- **Backup profiles:** a profile with sources or a local target outside `/fs`
+  can only be created or changed by an admin.
+
 ## v0.1.2 — 2026-10-28
 
 > **This is the installation, operability & hardening release.** NASty now
