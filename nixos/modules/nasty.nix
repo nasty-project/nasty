@@ -2478,7 +2478,7 @@ in {
           "github.com/caddy-dns/desec@v1.1.0"
           "github.com/caddy-dns/rfc2136@v1.0.0"
         ];
-        hash = "sha256-QOFmybe4L5ktPOQ4bU8MP2+WMvTOQYLq1BBaKFIsYCQ=";
+        hash = "sha256-iq1F8srua3fMPxCz4WrdXEZphtnkmz2NOcciJ6bx7RY=";
       };
       globalConfig = ''
         https_port ${toString cfg.webui.port}
