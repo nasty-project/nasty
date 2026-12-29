@@ -63,7 +63,7 @@ Start with a dry run. It checks the boot mode, Secure Boot, target-disk safety, 
 resolution, the wrapper lock, and NixOS evaluation without modifying the disk:
 
 ```bash
-INSTALLER_REF=v0.1.2
+INSTALLER_REF=v0.2.0
 DISK=/dev/nvme0n1
 
 nix --extra-experimental-features 'nix-command flakes' run \
