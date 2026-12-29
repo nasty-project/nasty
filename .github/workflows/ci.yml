@@ -123,6 +123,13 @@ jobs:
 
       - name: Dry-run current release against an isolated disk
         run: |
+          # The installer targets the tag for the version in engine/Cargo.toml.
+          # A release-prep PR bumps that version before the tag exists.
+          TAG="v$(sed -n 's/^version = "\(.*\)"/\1/p' engine/Cargo.toml | head -1)"
+          if ! git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null; then
+            echo "::notice::$TAG is not tagged yet; skipping the release dry-run."
+            exit 0
+          fi
           truncate -s 72G installer-test.img
           LOOP=$(sudo losetup --find --show installer-test.img)
           trap 'sudo losetup -d "$LOOP"' EXIT
