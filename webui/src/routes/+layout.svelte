@@ -1001,7 +1001,7 @@
 	-->
 	{@render children()}
 {:else if (bootStatus && bootStatus.overall === 'booting') || showLogin}
-	{@const engineStarting = bootStatus?.overall === 'booting'}
+	{const engineStarting = $derived(bootStatus?.overall === 'booting')}
 	<div class="flex min-h-screen items-center justify-center bg-background p-6">
 		<div class="w-full max-w-[380px] rounded-xl border border-border bg-card p-8" aria-busy={loginDisabled}>
 			<img src={theme.isDark ? logoDark : logoLight} alt="NASty" class="mb-4 h-40 mx-auto" />
@@ -1286,7 +1286,7 @@
 							<span class="text-[0.68rem] text-muted-foreground/50">kernel</span>
 							<span class="text-[0.68rem] font-mono text-muted-foreground/70 truncate ml-2 text-right" title={sysInfo.kernel}>{sysInfo.kernel}</span>
 						</div>
-						{@const bcachefsCommit = sysInfo.bcachefs_is_custom && sysInfo.bcachefs_commit && !/^v\d/.test(sysInfo.bcachefs_pinned_ref ?? '') ? sysInfo.bcachefs_commit : null}
+						{const bcachefsCommit = $derived(sysInfo.bcachefs_is_custom && sysInfo.bcachefs_commit && !/^v\d/.test(sysInfo.bcachefs_pinned_ref ?? '') ? sysInfo.bcachefs_commit : null)}
 						{#if bcachefsCommit}
 							<div class="mt-0.5">
 								<span class="text-[0.68rem] text-muted-foreground/50">bcachefs</span>
@@ -1310,7 +1310,7 @@
 			<!-- Top bar -->
 			<header class="relative flex h-14 shrink-0 items-center justify-between border-b border-border bg-card px-6">
 				<div class="flex items-center gap-2 text-base">
-					{#if currentNav.icon}{@const NavIcon = currentNav.icon}<NavIcon size={17} class="text-muted-foreground" />{/if}
+					{#if currentNav.icon}{const NavIcon = $derived(currentNav.icon)}<NavIcon size={17} class="text-muted-foreground" />{/if}
 					<span class="font-medium">{currentNav.label}</span>
 					{#if currentNav.href === '/terminal' && terminalStatus.value !== 'idle'}
 						<span class="text-[0.65rem] uppercase tracking-wide {
@@ -1598,7 +1598,7 @@
 					</div>
 				{/if}
 				{#if bootStatus && bootStatus.overall === 'ready_with_errors' && !bootBannerDismissed}
-					{@const failed = bootStatus.phases.filter((p: BootPhase) => p.state === 'failed')}
+					{const failed = $derived(bootStatus.phases.filter((p: BootPhase) => p.state === 'failed'))}
 					<div class="mb-4 rounded-md border border-amber-500/30 bg-amber-500/10 px-4 py-2 text-sm text-amber-400">
 						<div class="flex items-start gap-3">
 							<span class="flex-1">

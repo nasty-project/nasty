@@ -95,7 +95,7 @@
 		{:else}
 			<div class="divide-y divide-border">
 				{#each visibleEntries as entry}
-					{@const relative = entry.next_run_at ? relativeLabel(entry.next_run_at) : null}
+					{const relative = $derived(entry.next_run_at ? relativeLabel(entry.next_run_at) : null)}
 					<a href="/backups" class="flex items-center gap-3 py-2 first:pt-0 last:pb-0 outline-none hover:text-primary focus-visible:ring-2 focus-visible:ring-ring" title={entry.schedule_error ?? entry.schedule}>
 						{#if entry.next_run_at}
 							<div class="w-11 shrink-0 rounded-md border border-border bg-secondary/30 py-1 text-center leading-none">

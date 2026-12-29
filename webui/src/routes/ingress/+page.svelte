@@ -148,8 +148,8 @@
 					</thead>
 					<tbody>
 						{#each list as r}
-							{@const sb = sourceBadge(r.source)}
-							{@const mb = matchKindBadge(r.match_kind)}
+							{const sb = $derived(sourceBadge(r.source))}
+							{const mb = $derived(matchKindBadge(r.match_kind))}
 							<tr class="border-t border-border">
 								<td class="p-2">
 									<span class="inline-flex items-center whitespace-nowrap rounded-md border px-2 py-0.5 text-[0.65rem] {mb.class}">{mb.label}</span>
@@ -165,7 +165,7 @@
 									{#if r.match_kind === 'host'}
 										<a class="text-blue-400 hover:text-blue-300" href={`https://${r.match_value}/`} target="_blank" rel="noopener noreferrer">{r.match_value}</a>
 									{:else if r.match_kind === 'path'}
-										{@const pathHref = r.match_value.replace(/\/\*+$/, '/').replace(/\*+$/, '')}
+										{const pathHref = $derived(r.match_value.replace(/\/\*+$/, '/').replace(/\*+$/, ''))}
 										<a class="text-blue-400 hover:text-blue-300" href={pathHref} target="_blank" rel="noopener noreferrer">{r.match_value}</a>
 									{:else}
 										{r.match_value}
@@ -177,7 +177,7 @@
 								</td>
 								<td class="p-2 whitespace-nowrap">
 									{#if r.cert}
-										{@const cb = certBadge(r.cert)}
+										{const cb = $derived(certBadge(r.cert))}
 										<span class="inline-flex items-center rounded-md border px-2 py-0.5 text-[0.65rem] cursor-help {cb.class}" title={cb.title}>{cb.label}</span>
 									{:else if r.match_kind === "host"}
 										<!-- Host route with no cert on disk yet — issuance is

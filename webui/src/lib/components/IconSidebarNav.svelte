@@ -94,8 +94,8 @@
 	{#if collapsed && isSearching}
 		<div class="space-y-1" aria-label="Navigation search results">
 			{#each searchItems as entry (entry.id)}
-				{@const Icon = entry.icon}
-				{@const active = currentHref === entry.href}
+				{const Icon = $derived(entry.icon)}
+				{const active = $derived(currentHref === entry.href)}
 				<a
 					href={entry.href}
 					onclick={() => navigateSearch(entry.href)}
@@ -123,8 +123,8 @@
 				<span class="text-[0.625rem] font-medium">Back</span>
 			</button>
 			{#each selectedGroup.children as child (child.id)}
-				{@const Icon = child.icon}
-				{@const active = currentHref === child.href}
+				{const Icon = $derived(child.icon)}
+				{const active = $derived(currentHref === child.href)}
 				<a
 					href={child.href}
 					onclick={onNavigate}
@@ -142,8 +142,8 @@
 	{:else if collapsed}
 		<div class="space-y-1">
 			{#each entries as entry (entry.id)}
-				{@const Icon = entry.icon}
-				{@const active = isNavGroup(entry) ? activeGroupId === entry.id : currentHref === entry.href}
+				{const Icon = $derived(entry.icon)}
+				{const active = $derived(isNavGroup(entry) ? activeGroupId === entry.id : currentHref === entry.href)}
 				{#if isNavGroup(entry)}
 					<button
 						onclick={() => openGroup(entry.id)}
@@ -175,8 +175,8 @@
 	{:else if isSearching}
 		<div class="grid grid-cols-2 gap-2" aria-label="Navigation search results">
 			{#each searchItems as entry (entry.id)}
-				{@const Icon = entry.icon}
-				{@const active = currentHref === entry.href}
+				{const Icon = $derived(entry.icon)}
+				{const active = $derived(currentHref === entry.href)}
 				<a
 					href={entry.href}
 					onclick={() => navigateSearch(entry.href)}
@@ -190,7 +190,7 @@
 			{/each}
 		</div>
 	{:else if mode === 'full' && selectedGroup}
-		{@const GroupIcon = selectedGroup.icon}
+		{const GroupIcon = $derived(selectedGroup.icon)}
 		<button
 			bind:this={backButton}
 			onclick={closeGroup}
@@ -206,8 +206,8 @@
 		</button>
 		<div class="grid grid-cols-2 gap-2">
 			{#each selectedGroup.children as child (child.id)}
-				{@const Icon = child.icon}
-				{@const active = currentHref === child.href}
+				{const Icon = $derived(child.icon)}
+				{const active = $derived(currentHref === child.href)}
 				<a
 					href={child.href}
 					onclick={onNavigate}
@@ -223,8 +223,8 @@
 	{:else}
 		<div class="grid grid-cols-2 gap-2">
 			{#each entries as entry (entry.id)}
-				{@const Icon = entry.icon}
-				{@const active = isNavGroup(entry) ? activeGroupId === entry.id : currentHref === entry.href}
+				{const Icon = $derived(entry.icon)}
+				{const active = $derived(isNavGroup(entry) ? activeGroupId === entry.id : currentHref === entry.href)}
 				{#if isNavGroup(entry)}
 					<button
 						onclick={() => openGroup(entry.id)}

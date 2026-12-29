@@ -1270,9 +1270,9 @@
 					</tr>
 				{/if}
 				{#each group.items as sv (svKey(sv))}
-					{@const usage = usageFor(sv)}
-					{@const size = sizeDisplay(sv)}
-					{@const sizePct = size.used != null && size.ceiling ? Math.min(100, Math.max(0, (size.used / size.ceiling) * 100)) : 0}
+					{const usage = $derived(usageFor(sv))}
+					{const size = $derived(sizeDisplay(sv))}
+					{const sizePct = $derived(size.used != null && size.ceiling ? Math.min(100, Math.max(0, (size.used / size.ceiling) * 100)) : 0)}
 					<tr class="border-b border-border">
 						<td class="p-3">
 							<button class="text-left hover:text-blue-400 transition-colors" onclick={() => openDetail(sv)}>
@@ -1397,8 +1397,8 @@
 								</div>
 
 								{#if detailTab === 'info'}
-									{@const storagePolicy = storagePolicyFor(detailSv)}
-									{@const compressionPolicy = compressionPolicyFor(detailSv)}
+									{const storagePolicy = $derived(storagePolicyFor(detailSv))}
+									{const compressionPolicy = $derived(compressionPolicyFor(detailSv))}
 									<div class="grid grid-cols-[auto_1fr_auto_1fr] gap-x-6 gap-y-1.5 text-sm">
 										<span class="text-muted-foreground">Type</span>
 										<span>
@@ -1684,12 +1684,12 @@
 {:else if filteredSnapshots.length === 0}
 	<p class="text-muted-foreground">{snapshotSearch ? 'No matching snapshots.' : selectedFs ? `No snapshots in filesystem "${selectedFs}".` : 'No snapshots yet.'}</p>
 {:else}
-	{@const showFsHeaders = !selectedFs && mountedFilesystems.length > 1}
-	{@const snapsByFs = showFsHeaders
+	{const showFsHeaders = $derived(!selectedFs && mountedFilesystems.length > 1)}
+	{const snapsByFs = $derived(showFsHeaders
 		? mountedFilesystems
 			.map(fs => ({ fs: fs.name, items: filteredSnapshots.filter(s => s.filesystem === fs.name) }))
 			.filter(g => g.items.length > 0)
-		: [{ fs: null as string | null, items: filteredSnapshots }]}
+		: [{ fs: null as string | null, items: filteredSnapshots }])}
 	{#each snapsByFs as group (group.fs ?? '__flat__')}
 		{#if group.fs}
 			<h2 class="mt-6 mb-2 flex items-baseline gap-2 text-sm font-semibold">
@@ -1837,7 +1837,7 @@
 		</Dialog.Header>
 
 		{#if deleteSv}
-			{@const systemUse = SYSTEM_SUBVOLUMES[deleteSv.name]}
+			{const systemUse = $derived(SYSTEM_SUBVOLUMES[deleteSv.name])}
 			{#if systemUse}
 				<div class="mb-3 rounded-md border border-amber-700/50 bg-amber-950/30 p-3 text-sm">
 					<strong class="text-amber-400">System subvolume.</strong>

@@ -632,7 +632,7 @@
 				</thead>
 				<tbody>
 					{#each sortedHostStatuses as h}
-						{@const badge = badgeForState(h.state)}
+						{const badge = $derived(badgeForState(h.state))}
 						<tr class="border-t border-border">
 							<td class="py-2 pr-3 font-mono text-xs">{h.host}</td>
 							<td class="py-2 pr-3 text-xs">

@@ -1358,8 +1358,8 @@
 			{:else}
 				<div class="space-y-2">
 					{#each networkState.interfaces as iface}
-						{@const isConfigured = network?.interfaces?.some((i: {name: string}) => i.name === iface.name)}
-						{@const isSelected = selectedIface === iface.name}
+						{const isConfigured = $derived(network?.interfaces?.some((i: {name: string}) => i.name === iface.name))}
+						{const isSelected = $derived(selectedIface === iface.name)}
 						<div>
 							<button
 								class="w-full text-left flex items-center gap-4 rounded-lg border px-4 py-3 transition-colors
@@ -1501,7 +1501,7 @@
 
 									<!-- SR-IOV (shown only on capable PFs) -->
 									{#if (networkState?.interfaces.find(i => i.name === selectedIface)?.sriov_total_vfs ?? 0) > 0}
-										{@const sriovMax = networkState?.interfaces.find(i => i.name === selectedIface)?.sriov_total_vfs}
+										{const sriovMax = $derived(networkState?.interfaces.find(i => i.name === selectedIface)?.sriov_total_vfs)}
 										<div>
 											<label for="net-sriov" class="text-xs text-muted-foreground">SR-IOV virtual functions (0–{sriovMax})</label>
 											<input id="net-sriov" type="number" min="0" max={sriovMax} bind:value={netSriovVfs} placeholder="leave empty to not manage" oninput={() => netChanged = true} class="mt-1 w-full rounded-md border border-input bg-background px-2 py-1 font-mono text-sm" />
@@ -1513,7 +1513,7 @@
 
 											<!-- Per-VF properties (#614 follow-up): VLAN / MAC / trust / spoof checking -->
 											{#if parseMtu(netSriovVfs) != null && parseMtu(netSriovVfs)! > 0}
-												{@const vfCount = parseMtu(netSriovVfs)!}
+												{const vfCount = $derived(parseMtu(netSriovVfs)!)}
 												<div class="mt-3">
 													<span class="text-xs text-muted-foreground">Per-VF properties</span>
 													{#each netVfRows as row, ri}

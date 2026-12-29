@@ -76,7 +76,7 @@
 		{#if searchItems.length > 0}
 			<div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
 				{#each searchItems as entry (entry.id)}
-					{@const Icon = entry.icon}
+					{const Icon = $derived(entry.icon)}
 					<a href={entry.href} class="group flex min-h-32 flex-col justify-between rounded-xl border border-border bg-card p-4 no-underline transition-all hover:-translate-y-0.5 hover:border-blue-400/60 hover:shadow-[0_12px_28px_rgba(15,23,42,0.22)]">
 						<span class="flex h-11 w-11 items-center justify-center rounded-xl bg-blue-500/10 text-blue-400 transition-transform group-hover:scale-105"><Icon size={23} /></span>
 						<span class="mt-5 flex items-center justify-between gap-3">
@@ -90,7 +90,7 @@
 			<div class="rounded-xl border border-dashed border-border px-6 py-12 text-center text-sm text-muted-foreground">No navigation entries match "{query.trim()}".</div>
 		{/if}
 	{:else if selectedGroup}
-		{@const GroupIcon = selectedGroup.icon}
+		{const GroupIcon = $derived(selectedGroup.icon)}
 		<div class="mb-5 flex items-center gap-3">
 			<button
 				bind:this={backButton}
@@ -108,7 +108,7 @@
 		</div>
 		<div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
 			{#each selectedGroup.children as child (child.id)}
-				{@const Icon = child.icon}
+				{const Icon = $derived(child.icon)}
 				<a href={child.href} class="group flex min-h-40 flex-col justify-between rounded-xl border border-border bg-card p-5 no-underline transition-all hover:-translate-y-0.5 hover:border-blue-400/60 hover:shadow-[0_12px_28px_rgba(15,23,42,0.22)]">
 					<span class="flex h-12 w-12 items-center justify-center rounded-xl bg-blue-500/10 text-blue-400 transition-transform group-hover:scale-105"><Icon size={25} /></span>
 					<span class="mt-7 flex items-end justify-between gap-3">
@@ -128,7 +128,7 @@
 		</div>
 		<div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
 			{#each entries as entry (entry.id)}
-				{@const Icon = entry.icon}
+				{const Icon = $derived(entry.icon)}
 				{#if isNavGroup(entry)}
 					<button
 						onclick={() => openGroup(entry.id)}

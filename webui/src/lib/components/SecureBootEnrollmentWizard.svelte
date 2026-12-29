@@ -260,10 +260,10 @@
 					{busy ? 'Starting…' : 'Begin enrollment'}
 				</Button>
 			{:else if enrollment.phase.kind === 'overlay_written'}
-				{@const rebuildStatus = enrollment.rebuild.status}
-				{@const rebuildRunning = rebuildStatus === 'running'}
-				{@const rebuildSucceeded = rebuildStatus === 'succeeded' || (enrollment.keys_staged && rebuildStatus === 'not_run')}
-				{@const rebuildFailed = rebuildStatus === 'failed'}
+				{const rebuildStatus = $derived(enrollment.rebuild.status)}
+				{const rebuildRunning = $derived(rebuildStatus === 'running')}
+				{const rebuildSucceeded = $derived(rebuildStatus === 'succeeded' || (enrollment.keys_staged && rebuildStatus === 'not_run'))}
+				{const rebuildFailed = $derived(rebuildStatus === 'failed')}
 
 				<ol class="mb-4 list-decimal space-y-4 pl-5 text-sm">
 					<li>

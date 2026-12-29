@@ -372,7 +372,7 @@
 	<!-- Tab bar -->
 	<div class="flex items-center gap-1 border-b border-border">
 		{#each Object.entries(TAB_META) as [tab, meta]}
-			{@const t = tab as Tab}
+			{const t = $derived(tab as Tab)}
 			<button
 				onclick={() => { activeTab = t; }}
 				class="px-4 py-2 text-sm font-mono transition-colors border-b-2 -mb-px
@@ -521,7 +521,7 @@
 				</div>
 			{:else}
 				{#each Object.entries(timestatsData) as [sectionName, sectionData]}
-					{@const entries = timestatsEntries(sectionData)}
+					{const entries = $derived(timestatsEntries(sectionData))}
 					{#if entries.length > 0}
 						<div class="rounded-lg border border-border bg-card overflow-hidden">
 							<div class="px-4 py-2 border-b border-border bg-secondary/30">
@@ -597,10 +597,10 @@
 							{/if}
 						</div>
 					{:else if scrubFull?.last_run_at}
-						{@const outcome = scrubFull.last_outcome ?? 'ok'}
-						{@const errorKind = scrubFull.last_error_kind}
-						{@const cls = outcome === 'ok' ? 'text-green-500' : outcome === 'errors' && errorKind !== 'uncorrected' ? 'text-amber-500' : outcome === 'cancelled' ? 'text-muted-foreground' : 'text-red-500'}
-						{@const label = outcome === 'ok' ? 'completed successfully' : outcome === 'errors' && errorKind === 'corrected' ? 'completed with corrected errors' : outcome === 'errors' && errorKind === 'uncorrected' ? 'completed with uncorrected errors' : outcome === 'errors' ? 'completed with errors' : outcome === 'failed' && errorKind === 'corrected' ? 'failed with corrected errors' : outcome === 'failed' && errorKind === 'uncorrected' ? 'failed with uncorrected errors' : outcome === 'cancelled' ? 'cancelled' : 'failed'}
+						{const outcome = $derived(scrubFull.last_outcome ?? 'ok')}
+						{const errorKind = $derived(scrubFull.last_error_kind)}
+						{const cls = $derived(outcome === 'ok' ? 'text-green-500' : outcome === 'errors' && errorKind !== 'uncorrected' ? 'text-amber-500' : outcome === 'cancelled' ? 'text-muted-foreground' : 'text-red-500')}
+						{const label = $derived(outcome === 'ok' ? 'completed successfully' : outcome === 'errors' && errorKind === 'corrected' ? 'completed with corrected errors' : outcome === 'errors' && errorKind === 'uncorrected' ? 'completed with uncorrected errors' : outcome === 'errors' ? 'completed with errors' : outcome === 'failed' && errorKind === 'corrected' ? 'failed with corrected errors' : outcome === 'failed' && errorKind === 'uncorrected' ? 'failed with uncorrected errors' : outcome === 'cancelled' ? 'cancelled' : 'failed')}
 						<div class="mb-3 flex items-center gap-2 text-sm">
 							<span class="inline-block h-2 w-2 rounded-full {outcome === 'ok' ? 'bg-green-500' : outcome === 'errors' && errorKind !== 'uncorrected' ? 'bg-amber-500' : outcome === 'cancelled' ? 'bg-muted-foreground' : 'bg-red-500'}"></span>
 							<span class="font-medium {cls}">Last scrub {label}</span>

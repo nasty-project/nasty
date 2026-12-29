@@ -451,8 +451,8 @@
 			</thead>
 			<tbody>
 				{#each blockDevices as dev}
-					{@const children = blockDevices.filter(child => child.parent_path === dev.path && child.dev_type === 'part')}
-					{@const needsPreparation = dev.dev_type === 'disk' && (!!dev.partition_table_type || children.length > 0 || !!dev.fs_type)}
+					{const children = $derived(blockDevices.filter(child => child.parent_path === dev.path && child.dev_type === 'part'))}
+					{const needsPreparation = $derived(dev.dev_type === 'disk' && (!!dev.partition_table_type || children.length > 0 || !!dev.fs_type))}
 					<tr
 						class="border-b border-border {dev.dev_type === 'part' ? 'bg-muted/10' : ''} {schedulerPending[dev.path] ? 'pointer-events-none opacity-50' : ''}"
 						aria-busy={schedulerPending[dev.path] || undefined}
@@ -588,8 +588,8 @@
 			<p class="text-sm text-muted-foreground">No disks detected or smartctl not available.</p>
 		{:else}
 			{#each disks as disk (diskKey(disk))}
-				{@const unavailable = disk.smart_status === 'UNAVAILABLE'}
-				{@const key = diskKey(disk)}
+				{const unavailable = $derived(disk.smart_status === 'UNAVAILABLE')}
+				{const key = $derived(diskKey(disk))}
 				<Card class="mb-4 {!disk.health_passed && !unavailable ? 'border-red-900' : ''}">
 					<CardContent class="pt-5">
 						<div class="mb-4 flex items-center gap-4">
@@ -660,15 +660,15 @@
 						</div>
 
 						{#if expandedDisk === key && disk.attributes.length > 0}
-							{@const reallocated = findAttr(disk, ATA_TILE_IDS.reallocated)}
-							{@const pending = findAttr(disk, ATA_TILE_IDS.pendingSector)}
-							{@const offlineUnc = findAttr(disk, ATA_TILE_IDS.offlineUncorrectable)}
-							{@const crc = findAttr(disk, ATA_TILE_IDS.crcErrors)}
-							{@const spinRetry = findAttr(disk, ATA_TILE_IDS.spinRetry)}
-							{@const helium = findAttr(disk, ATA_TILE_IDS.helium)}
-							{@const speedDowngraded = disk.ata?.interface_speed_current
+							{const reallocated = $derived(findAttr(disk, ATA_TILE_IDS.reallocated))}
+							{const pending = $derived(findAttr(disk, ATA_TILE_IDS.pendingSector))}
+							{const offlineUnc = $derived(findAttr(disk, ATA_TILE_IDS.offlineUncorrectable))}
+							{const crc = $derived(findAttr(disk, ATA_TILE_IDS.crcErrors))}
+							{const spinRetry = $derived(findAttr(disk, ATA_TILE_IDS.spinRetry))}
+							{const helium = $derived(findAttr(disk, ATA_TILE_IDS.helium))}
+							{const speedDowngraded = $derived(disk.ata?.interface_speed_current
 								&& disk.ata?.interface_speed_max
-								&& disk.ata.interface_speed_current !== disk.ata.interface_speed_max}
+								&& disk.ata.interface_speed_current !== disk.ata.interface_speed_max)}
 							<div class="mt-5 border-t border-border pt-4">
 								<h4 class="mb-3 text-xs uppercase tracking-wide text-muted-foreground">ATA / SATA Health</h4>
 								<div class="grid grid-cols-2 gap-x-6 gap-y-4 md:grid-cols-3 lg:grid-cols-4">
@@ -745,8 +745,8 @@
 									</thead>
 									<tbody>
 										{#each disk.attributes as attr}
-											{@const meta = ataAttributeMetadata(attr.id, attr.name)}
-											{@const tooltip = meta.description + (meta.ideal === 'low' ? '\n\nHigher raw values indicate degradation.' : meta.ideal === 'high' ? '\n\nLower raw values indicate degradation.' : '')}
+											{const meta = $derived(ataAttributeMetadata(attr.id, attr.name))}
+											{const tooltip = $derived(meta.description + (meta.ideal === 'low' ? '\n\nHigher raw values indicate degradation.' : meta.ideal === 'high' ? '\n\nLower raw values indicate degradation.' : ''))}
 											<tr class="{meta.critical ? 'bg-amber-500/5' : ''} {attr.failing ? 'bg-red-400/10' : ''}">
 												<td class="p-2 font-mono">{attr.id}</td>
 												<td class="p-2" title={tooltip}>{meta.name}</td>
@@ -771,8 +771,8 @@
 								</table>
 							</div>
 						{:else if expandedDisk === key && disk.nvme}
-							{@const n = disk.nvme}
-							{@const spareLow = n.available_spare_percent <= n.available_spare_threshold_percent}
+							{const n = $derived(disk.nvme)}
+							{const spareLow = $derived(n.available_spare_percent <= n.available_spare_threshold_percent)}
 							<div class="mt-5 border-t border-border pt-4">
 								<h4 class="mb-3 text-xs uppercase tracking-wide text-muted-foreground">NVMe Health</h4>
 								<div class="grid grid-cols-2 gap-x-6 gap-y-4 md:grid-cols-3 lg:grid-cols-4">
@@ -848,8 +848,8 @@
 								</div>
 							</div>
 						{:else if expandedDisk === key && disk.scsi}
-							{@const s = disk.scsi}
-							{@const anyUncorrected = s.read_errors.uncorrected_total + s.write_errors.uncorrected_total + s.verify_errors.uncorrected_total > 0}
+							{const s = $derived(disk.scsi)}
+							{const anyUncorrected = $derived(s.read_errors.uncorrected_total + s.write_errors.uncorrected_total + s.verify_errors.uncorrected_total > 0)}
 							<div class="mt-5 border-t border-border pt-4">
 								<h4 class="mb-3 text-xs uppercase tracking-wide text-muted-foreground">SAS / SCSI Health</h4>
 								<div class="grid grid-cols-2 gap-x-6 gap-y-4 md:grid-cols-3 lg:grid-cols-4">
@@ -942,7 +942,7 @@
 								</table>
 
 								{#if s.last_self_test}
-									{@const t = s.last_self_test}
+									{const t = $derived(s.last_self_test)}
 									<h5 class="mt-5 mb-2 text-[0.7rem] uppercase tracking-wide text-muted-foreground">Self-Test History ({s.self_test_count} recorded)</h5>
 									<div class="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm">
 										<span class="font-semibold">{t.code}</span>
@@ -970,11 +970,11 @@
 	{:else if activeTab === 'topology'}
 		{#if smartProtocol?.enabled && disks.length > 0}
 			{#each groupByController(disks) as group}
-				{@const link = group.pcieLink}
-				{@const linkMbps = link ? pcieTotalMbps(link) : null}
-				{@const linkDowngraded = link ? pcieLinkDowngraded(link) : false}
-				{@const chipsetIntegrated = !link && group.pci !== 'unknown'}
-				{@const hasBays = group.disks.some((d) => d.enclosure_id)}
+				{const link = $derived(group.pcieLink)}
+				{const linkMbps = $derived(link ? pcieTotalMbps(link) : null)}
+				{const linkDowngraded = $derived(link ? pcieLinkDowngraded(link) : false)}
+				{const chipsetIntegrated = $derived(!link && group.pci !== 'unknown')}
+				{const hasBays = $derived(group.disks.some((d) => d.enclosure_id))}
 				<div class="mb-6">
 					<div class="mb-3 flex items-baseline gap-3">
 						<h3 class="text-sm font-semibold text-foreground">{group.name}</h3>
@@ -1038,7 +1038,7 @@
 			{/each}
 		{:else}
 			<!-- Show basic topology from block devices (no SMART needed) -->
-			{@const wholeDiskDevices = blockDevices.filter(d => !d.path.match(/\d+$/) || d.dev_type === 'disk')}
+			{const wholeDiskDevices = $derived(blockDevices.filter(d => !d.path.match(/\d+$/) || d.dev_type === 'disk'))}
 			{#if wholeDiskDevices.length === 0}
 				<p class="text-sm text-muted-foreground">No disk devices detected.</p>
 			{:else}

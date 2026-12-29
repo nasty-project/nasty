@@ -388,9 +388,9 @@
 						isn't loaded.
 					</div>
 				{:else}
-					{@const tpm = summary.tpm}
-					{@const isTpm2 = tpm.version_major === 2}
-					{@const usable = isTpm2 && tpm.rm_available}
+					{const tpm = $derived(summary.tpm)}
+					{const isTpm2 = $derived(tpm.version_major === 2)}
+					{const usable = $derived(isTpm2 && tpm.rm_available)}
 					<div class="text-sm font-medium">
 						{#if tpm.version_major}
 							TPM {tpm.version_major}.0
@@ -405,9 +405,9 @@
 							<span class="ml-1 text-xs text-amber-500">· incompatible (need 2.0)</span>
 						{/if}
 					</div>
-					{@const mfrCode = tpm.manufacturer?.trim()}
-					{@const mfrFull = (mfrCode && TPM_MANUFACTURERS[mfrCode]) || mfrCode}
-					{@const vendorLine = [mfrFull, tpm.vendor_string?.trim()].filter(Boolean).join(' ')}
+					{const mfrCode = $derived(tpm.manufacturer?.trim())}
+					{const mfrFull = $derived((mfrCode && TPM_MANUFACTURERS[mfrCode]) || mfrCode)}
+					{const vendorLine = $derived([mfrFull, tpm.vendor_string?.trim()].filter(Boolean).join(' '))}
 					{#if vendorLine}
 						<div class="mt-1 text-xs text-muted-foreground">{vendorLine}</div>
 					{/if}
@@ -477,17 +477,17 @@
 
 	<!-- ── VM guest tools (only when running under a hypervisor, or already opted in) ─── -->
 	{#if guestTools && (guestTools.is_vm || guestTools.enabled)}
-		{@const hv = guestTools.hypervisor}
-		{@const hvLabel =
-			hv === 'vmware'
+		{const hv = $derived(guestTools.hypervisor)}
+		{const hvLabel =
+			$derived(hv === 'vmware'
 				? 'VMware / ESXi'
 				: hv === 'microsoft'
 					? 'Hyper-V'
 					: hv === 'kvm' || hv === 'qemu'
 						? 'KVM / QEMU'
-						: hv}
-		{@const building = guestTools.rebuild_state === 'running'}
-		{@const failed = guestTools.rebuild_state === 'failed'}
+						: hv)}
+		{const building = $derived(guestTools.rebuild_state === 'running')}
+		{const failed = $derived(guestTools.rebuild_state === 'failed')}
 		<Card class="mb-6">
 			<CardContent class="pt-4 pb-3">
 				<div class="mb-2 flex items-baseline justify-between">
@@ -820,7 +820,7 @@
 
 	<div class="space-y-2">
 		{#each filteredGroups as group (group.id)}
-			{@const passthrough = isPassthroughGroup(group)}
+			{const passthrough = $derived(isPassthroughGroup(group))}
 			<Card>
 				<CardContent class="p-0">
 					<button
@@ -862,8 +862,8 @@
 								</thead>
 								<tbody>
 									{#each group.devices as device (device.bdf)}
-										{@const key = devKey(device)}
-										{@const marked = pending.has(key)}
+										{const key = $derived(devKey(device))}
+										{const marked = $derived(pending.has(key))}
 										<tr class="border-t border-border/40">
 											<td class="py-2 pr-3 font-mono text-xs">{device.bdf}</td>
 											<td class="py-2 pr-3 text-xs text-muted-foreground"

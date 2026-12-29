@@ -601,8 +601,8 @@
 	<Card class="mb-6 max-w-md">
 		<CardContent class="pt-6">
 			<h3 class="mb-4 text-lg font-semibold">New User</h3>
-			{@const newUserPwTooShort = !!newPassword && newPassword.length < 8}
-			{@const newUserPwMismatch = !!newPasswordConfirm && newPassword !== newPasswordConfirm}
+			{const newUserPwTooShort = $derived(!!newPassword && newPassword.length < 8)}
+			{const newUserPwMismatch = $derived(!!newPasswordConfirm && newPassword !== newPasswordConfirm)}
 			<div class="mb-4">
 				<Label for="new-username">Username {#if !newUsername && createUserTried}<span class="text-xs font-normal text-amber-500">required</span>{/if}</Label>
 				<Input id="new-username" bind:value={newUsername} placeholder="johndoe" autocomplete="off" class="mt-1 {requiredFieldCls(!newUsername, createUserTried)}" />
@@ -793,7 +793,7 @@
 			</thead>
 			<tbody>
 				{#each systemUsers as user}
-					{@const userGroups = groups.filter(g => g.members.includes(user.username))}
+					{const userGroups = $derived(groups.filter(g => g.members.includes(user.username)))}
 					<tr class="border-b border-border cursor-pointer hover:bg-muted/20" onclick={() => expandedUser = expandedUser === user.username ? null : user.username}>
 						<td class="p-3 font-mono text-xs"><strong>{user.username}</strong></td>
 						<td class="p-3 text-xs text-muted-foreground">{user.uid}</td>
@@ -818,7 +818,7 @@
 								<span class="text-xs font-medium text-muted-foreground">Groups:</span>
 								<div class="mt-1 flex flex-wrap gap-2">
 									{#each groups as group}
-										{@const isMember = group.members.includes(user.username)}
+										{const isMember = $derived(group.members.includes(user.username))}
 										<label class="flex items-center gap-1.5 text-sm cursor-pointer rounded border px-2 py-1 transition-colors {isMember ? 'border-blue-500/40 bg-blue-500/10' : 'border-border hover:bg-muted/30'}">
 											<input type="checkbox" class="rounded border-input"
 												checked={isMember}
@@ -865,7 +865,7 @@
 		<Dialog.Header>
 			<Dialog.Title>Change Password for "{sysPwUser}"</Dialog.Title>
 		</Dialog.Header>
-		{@const sysPwMismatch = !!sysPwConfirm && sysPwNew !== sysPwConfirm}
+		{const sysPwMismatch = $derived(!!sysPwConfirm && sysPwNew !== sysPwConfirm)}
 		<div class="mb-4">
 			<Label for="sys-pw-new">New Password {#if !sysPwNew && sysPwTried}<span class="text-xs font-normal text-amber-500">required</span>{/if}</Label>
 			<Input id="sys-pw-new" type="password" bind:value={sysPwNew} autocomplete="new-password" class="mt-1 {requiredFieldCls(!sysPwNew, sysPwTried)}" />
@@ -984,8 +984,8 @@
 		<Dialog.Header>
 			<Dialog.Title>Change Password for "{pwUser}"</Dialog.Title>
 		</Dialog.Header>
-		{@const pwTooShort = !!pwNew && pwNew.length < 8}
-		{@const pwMismatch = !!pwConfirm && pwNew !== pwConfirm}
+		{const pwTooShort = $derived(!!pwNew && pwNew.length < 8)}
+		{const pwMismatch = $derived(!!pwConfirm && pwNew !== pwConfirm)}
 		<div class="mb-4">
 			<Label for="pw-new">New Password {#if !pwNew && changePwTried}<span class="text-xs font-normal text-amber-500">required</span>{/if}</Label>
 			<Input id="pw-new" type="password" bind:value={pwNew} placeholder="Min 8 characters" autocomplete="new-password" class="mt-1 {requiredFieldCls(!pwNew, changePwTried) || requiredFieldCls(pwTooShort)}" />

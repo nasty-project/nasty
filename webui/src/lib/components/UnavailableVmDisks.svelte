@@ -13,7 +13,7 @@
 			<p class="py-2 text-xs text-muted-foreground">These disks are reserved by another workload and cannot be attached. Expand a disk to see its volume and usage details.</p>
 			<div class="divide-y divide-border">
 				{#each candidates as candidate (`${candidate.subvolume.filesystem}/${candidate.subvolume.name}`)}
-					{@const presentation = diskUsagePresentation(candidate)}
+					{const presentation = $derived(diskUsagePresentation(candidate))}
 					<details class="py-2">
 						<summary class="cursor-pointer text-xs">
 							<span class="ml-1 break-all font-medium">{presentation.name}</span>

@@ -35,7 +35,7 @@
 	</a>
 
 	{#if group}
-		{@const GroupIcon = group.icon}
+		{const GroupIcon = $derived(group.icon)}
 		<a
 			href={`/menu?group=${encodeURIComponent(group.id)}`}
 			title={collapsed ? `Open ${group.label} category` : undefined}
