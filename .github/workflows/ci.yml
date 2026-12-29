@@ -451,3 +451,25 @@ jobs:
           ' "$ROOT/wrapper-a/eval.json" "$ROOT/wrapper-b/eval.json" >/dev/null
 
           echo "Changing only the wrapper pin changes the installed userspace and DKMS derivations."
+
+  iso-eval:
+    # The ISO is only built by the manual "Build NASty ISO" workflow, so a
+    # change that breaks its evaluation (v0.2.0: ZFS enabled by the installer
+    # base profile but broken on the pinned kernel) went unnoticed until
+    # release day. Evaluating both configs is fast and catches that class.
+    name: ISO configs evaluate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      - name: Evaluate both ISO derivations
+        run: |
+          for config in nasty-iso nasty-iso-aarch64; do
+            nix eval --raw ".#nixosConfigurations.$config.config.system.build.isoImage.drvPath"
+            echo
+          done
