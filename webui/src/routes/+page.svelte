@@ -205,7 +205,8 @@
 		return shouldPollDashboardHealth(hasWidget('compute'), document.hidden);
 	}
 
-	function masonryItem(node: HTMLElement, id: DashboardWidgetId) {
+	/** Attachment: keeps the widget's grid row span in step with its height. */
+	const masonryItem = (id: DashboardWidgetId) => (node: HTMLElement) => {
 		let frame = 0;
 		const update = () => {
 			cancelAnimationFrame(frame);
@@ -221,13 +222,11 @@
 		const observer = new ResizeObserver(update);
 		observer.observe(node);
 		update();
-		return {
-			destroy() {
-				cancelAnimationFrame(frame);
-				observer.disconnect();
-			},
+		return () => {
+			cancelAnimationFrame(frame);
+			observer.disconnect();
 		};
-	}
+	};
 
 	function saveWidgetPlacement(id: DashboardWidgetId, column: number, row: number) {
 		const preferences = dashboardPrefs.value;
@@ -912,7 +911,7 @@
 			{@const position = gridLayout[widget.id]}
 			{@const persistentHeader = widget.id === 'history' && widget.presentation === 'standard'}
 			<div
-				use:masonryItem={widget.id}
+				{@attach masonryItem(widget.id)}
 				role="group"
 				aria-label={dashboardWidgetMeta[widget.id].label}
 				data-dashboard-widget={widget.id}

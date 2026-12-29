@@ -1082,7 +1082,7 @@
 					{#each bootStatus.phases as phase (phase.name)}
 						<li class="flex items-center justify-between gap-3 py-2 text-xs">
 							<span class="flex min-w-0 items-center gap-2">
-								<span aria-hidden="true" class:animate-pulse={phase.state === 'running'} class="inline-block h-2 w-2 shrink-0 rounded-full" class:bg-muted-foreground={phase.state === 'pending'} class:bg-blue-400={phase.state === 'running'} class:bg-emerald-500={phase.state === 'ok'} class:bg-amber-500={phase.state === 'failed'}></span>
+								<span aria-hidden="true" class={['inline-block h-2 w-2 shrink-0 rounded-full', { 'animate-pulse': phase.state === 'running', 'bg-muted-foreground': phase.state === 'pending', 'bg-blue-400': phase.state === 'running', 'bg-emerald-500': phase.state === 'ok', 'bg-amber-500': phase.state === 'failed' }]}></span>
 								<span class="sr-only">{phase.state}: </span>
 								<code class="truncate font-mono text-muted-foreground">{phase.name}</code>
 							</span>
