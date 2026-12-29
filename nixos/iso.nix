@@ -113,7 +113,10 @@ in
   # Installer` reads cleaner than the nixpkgs commit blob.
   system.nixos.label = "v${nasty-version}";
 
-  boot.supportedFilesystems = [ "bcachefs" ];
+  # The installer base profile turns ZFS on by default; ZFS does not build
+  # against the pinned kernel series (marked broken on 7.3), and NASty never
+  # uses it.
+  boot.supportedFilesystems = { bcachefs = true; zfs = false; };
 
   # Support both UEFI and legacy BIOS boot
   isoImage.makeEfiBootable = true;
