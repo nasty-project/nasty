@@ -89,9 +89,9 @@
 		{/if}
 		<div class="grid gap-1.5">
 			{#each tooltipCtx.series as item, i (item.key + i)}
-				{@const key = `${nameKey || item.key || "value"}`}
-				{@const itemConfig = getPayloadConfigFromPayload(chart.config, item, key)}
-				{@const indicatorColor = color || item.color}
+				{const key = $derived(`${nameKey || item.key || "value"}`)}
+				{const itemConfig = $derived(getPayloadConfigFromPayload(chart.config, item, key))}
+				{const indicatorColor = $derived(color || item.color)}
 				<div
 					class={cn(
 						"[&>svg]:text-muted-foreground flex w-full flex-wrap items-stretch gap-2 [&>svg]:size-2.5",

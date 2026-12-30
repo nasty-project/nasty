@@ -1031,9 +1031,9 @@
 				<CardContent class="py-5">
 					<div class="mb-5 flex items-center">
 						{#each phases as phase, i}
-							{@const done = currentPhase >= i}
-							{@const active = status?.state === 'running' && currentPhase === i - 1}
-							{@const failed = status?.state === 'failed' && !done}
+							{const done = $derived(currentPhase >= i)}
+							{const active = $derived(status?.state === 'running' && currentPhase === i - 1)}
+							{const failed = $derived(status?.state === 'failed' && !done)}
 							<div class="flex items-center gap-0">
 								<div class="flex flex-col items-center gap-1">
 									<div class="flex h-7 w-7 items-center justify-center rounded-full border-2 text-xs font-semibold transition-all {
@@ -1215,9 +1215,9 @@
 				<CardContent class="py-5">
 					<div class="mb-5 flex items-center">
 						{#each genPhases as phase, i}
-							{@const done = genCurrentPhase >= i}
-							{@const active = status?.state === 'running' && genCurrentPhase === i - 1}
-							{@const failed = status?.state === 'failed' && !done}
+							{const done = $derived(genCurrentPhase >= i)}
+							{const active = $derived(status?.state === 'running' && genCurrentPhase === i - 1)}
+							{const failed = $derived(status?.state === 'failed' && !done)}
 							<div class="flex items-center gap-0">
 								<div class="flex flex-col items-center gap-1">
 									<div class="flex h-7 w-7 items-center justify-center rounded-full border-2 text-xs font-semibold transition-all {

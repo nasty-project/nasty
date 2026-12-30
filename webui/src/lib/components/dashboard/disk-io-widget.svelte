@@ -23,7 +23,7 @@
 		{:else}
 			<div class="divide-y divide-border">
 				{#each devices as device}
-					{@const rate = rates.get(device.name)}
+					{const rate = $derived(rates.get(device.name))}
 					<div class={density === 'compact' ? 'py-2 first:pt-0 last:pb-0' : 'py-2.5 first:pt-0 last:pb-0'}>
 						<div class="mb-1.5 flex items-center gap-2"><span class="text-sm font-semibold">{device.name}</span>{#if device.io_in_progress > 0}<span class="rounded bg-amber-500/15 px-1.5 py-0.5 text-[0.65rem] font-medium text-amber-500">{device.io_in_progress} active</span>{/if}<span class="ml-auto text-xs tabular-nums text-muted-foreground">{formatBytes(device.read_bytes + device.write_bytes)}</span></div>
 						<div class="mb-2 flex gap-5 text-xs"><span><b class="text-muted-foreground">R</b> <span class="tabular-nums font-semibold">{rate ? `${formatBytes(rate.readRate)}/s` : '-'}</span></span><span><b class="text-muted-foreground">W</b> <span class="tabular-nums font-semibold">{rate ? `${formatBytes(rate.writeRate)}/s` : '-'}</span></span></div>

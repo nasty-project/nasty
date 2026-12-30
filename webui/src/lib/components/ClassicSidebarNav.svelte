@@ -34,16 +34,16 @@
 <nav class="flex-1 overflow-y-auto py-2" aria-label="Primary navigation">
 	{#each entries as entry (entry.id)}
 		{#if isNavGroup(entry)}
-			{@const GroupIcon = entry.icon}
-			{@const expanded = isExpanded(entry.id)}
-			{@const groupActive = activeGroupId === entry.id}
-			{@const matchingChildren = isSearching ? entry.children.filter((child) => searchMatches.has(child.href)) : entry.children}
+			{const GroupIcon = $derived(entry.icon)}
+			{const expanded = $derived(isExpanded(entry.id))}
+			{const groupActive = $derived(activeGroupId === entry.id)}
+			{const matchingChildren = $derived(isSearching ? entry.children.filter((child) => searchMatches.has(child.href)) : entry.children)}
 			{#if matchingChildren.length === 0 && isSearching}
 				<!-- Group has no matching children during search. -->
 			{:else if collapsed}
 				{#each matchingChildren as child (child.id)}
-					{@const ChildIcon = child.icon}
-					{@const active = currentHref === child.href}
+					{const ChildIcon = $derived(child.icon)}
+					{const active = $derived(currentHref === child.href)}
 					<a
 						href={child.href}
 						title={child.label}
@@ -59,8 +59,8 @@
 				{/each}
 			{:else if isSearching}
 				{#each matchingChildren as child (child.id)}
-					{@const ChildIcon = child.icon}
-					{@const active = currentHref === child.href}
+					{const ChildIcon = $derived(child.icon)}
+					{const active = $derived(currentHref === child.href)}
 					<a
 						href={child.href}
 						onclick={onNavigate}
@@ -87,8 +87,8 @@
 				</button>
 				{#if expanded}
 					{#each entry.children as child (child.id)}
-						{@const ChildIcon = child.icon}
-						{@const active = currentHref === child.href}
+						{const ChildIcon = $derived(child.icon)}
+						{const active = $derived(currentHref === child.href)}
 						<a
 							href={child.href}
 							aria-current={active ? 'page' : undefined}
@@ -104,8 +104,8 @@
 				{/if}
 			{/if}
 		{:else if !isSearching || searchMatches.has(entry.href)}
-			{@const Icon = entry.icon}
-			{@const active = currentHref === entry.href}
+			{const Icon = $derived(entry.icon)}
+			{const active = $derived(currentHref === entry.href)}
 			<a
 				href={entry.href}
 				onclick={() => { if (isSearching) onNavigate(); }}

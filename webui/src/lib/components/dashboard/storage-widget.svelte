@@ -102,9 +102,9 @@
 		{:else}
 			<div class="divide-y divide-border">
 				{#each filesystems as filesystem (filesystem.uuid)}
-					{@const state = filesystemState(filesystem)}
-					{@const userCapacity = filesystem.used_bytes + filesystem.available_bytes}
-					{@const usedPercent = userCapacity > 0 ? filesystem.used_bytes / userCapacity * 100 : 0}
+					{const state = $derived(filesystemState(filesystem))}
+					{const userCapacity = $derived(filesystem.used_bytes + filesystem.available_bytes)}
+					{const usedPercent = $derived(userCapacity > 0 ? filesystem.used_bytes / userCapacity * 100 : 0)}
 					<section>
 						<div class="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-border bg-muted/35 px-4 py-2.5">
 							<div class="min-w-36"><div class="flex items-center gap-2"><a href="/filesystems" class="font-semibold hover:text-primary">{filesystem.name}</a>{#if state.label !== 'Healthy'}<TriangleAlert class="h-3.5 w-3.5 text-amber-400" />{/if}</div><div class="text-[0.68rem] text-muted-foreground">{policy(filesystem)}</div></div>
@@ -123,11 +123,11 @@
 								<thead class="text-[0.65rem] uppercase tracking-wide text-muted-foreground"><tr><th class="px-4 py-1.5 font-medium">Device</th><th class="px-3 py-1.5 font-medium">State</th><th class="px-3 py-1.5 text-right font-medium">Raw size</th><th class="px-3 py-1.5 text-right font-medium">Physical allocation</th><th class="px-3 py-1.5 text-right font-medium">Unallocated</th><th class="px-3 py-1.5 text-right font-medium">Read / Write</th><th class="px-4 py-1.5 text-right font-medium">Temp</th></tr></thead>
 								<tbody class="divide-y divide-border/70">
 									{#each filesystem.devices as device (device.uuid ?? device.path)}
-										{@const usage = usageFor(filesystem, device)}
-										{@const disk = healthFor(device)}
-										{@const rate = rateFor(device)}
-										{@const memberState = deviceState(device)}
-										{@const allocationPercent = usage && usage.total_bytes > 0 ? usage.used_bytes / usage.total_bytes * 100 : 0}
+										{const usage = $derived(usageFor(filesystem, device))}
+										{const disk = $derived(healthFor(device))}
+										{const rate = $derived(rateFor(device))}
+										{const memberState = $derived(deviceState(device))}
+										{const allocationPercent = $derived(usage && usage.total_bytes > 0 ? usage.used_bytes / usage.total_bytes * 100 : 0)}
 										<tr class="hover:bg-muted/20">
 											<td class={density === 'compact' ? 'px-4 py-1.5' : 'px-4 py-2.5'}><div class="flex items-center gap-2"><span class="font-mono font-semibold">{device.path}</span>{#if device.label}<span class="rounded bg-primary/10 px-1.5 py-0.5 text-[0.65rem] text-primary">{device.label}</span>{/if}</div><div class="mt-0.5 text-[0.65rem] text-muted-foreground">member {device.member_index ?? '-'}{device.durability === 0 ? ' - cache durability' : ''}</div></td>
 											<td class="px-3"><span class="rounded border px-1.5 py-0.5 text-[0.65rem] {memberState.className}">{memberState.label}</span></td>

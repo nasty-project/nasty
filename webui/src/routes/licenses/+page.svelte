@@ -27,9 +27,9 @@
 			{#if i === 0}
 				<p class="mb-4 whitespace-pre-line text-sm text-muted-foreground">{section.replace(/^# .*\n+/, '')}</p>
 			{:else}
-				{@const lines = section.split('\n')}
-				{@const title = lines[0]}
-				{@const rows = lines.filter(l => l.startsWith('| ') && !l.startsWith('| -') && !l.startsWith('|--') && !l.includes('Crate') && !l.includes('Package'))}
+				{const lines = $derived(section.split('\n'))}
+				{const title = $derived(lines[0])}
+				{const rows = $derived(lines.filter(l => l.startsWith('| ') && !l.startsWith('| -') && !l.startsWith('|--') && !l.includes('Crate') && !l.includes('Package')))}
 				<div class="mb-6">
 					<h3 class="mb-2 text-sm font-semibold">{title}</h3>
 					<div class="rounded-lg border border-border overflow-hidden">
@@ -42,7 +42,7 @@
 							</thead>
 							<tbody>
 								{#each rows as row}
-									{@const cells = row.split('|').filter(c => c.trim()).map(c => c.trim())}
+									{const cells = $derived(row.split('|').filter(c => c.trim()).map(c => c.trim()))}
 									{#if cells.length >= 2}
 										<tr class="border-b border-border/50 last:border-0">
 											<td class="px-3 py-1.5 font-mono text-xs">{cells[0]}</td>

@@ -897,7 +897,7 @@
 
 <!-- Copy jobs -->
 {#each visibleCopyJobs as job (job.id)}
-	{@const progress = job.progress}
+	{const progress = $derived(job.progress)}
 	<div class="mb-3 rounded-md border border-border px-3 py-2 text-sm">
 		<div class="flex items-center gap-2">
 			{#if job.state === 'running'}
@@ -1049,7 +1049,7 @@
 								<span class="font-medium">{entry.name}</span>
 							</button>
 						{:else}
-							{@const cat = fileCategory(entry.name)}
+							{const cat = $derived(fileCategory(entry.name))}
 							<button class="flex items-center gap-2 hover:text-primary transition-colors text-left" onclick={() => openPreview(entry)}>
 								{#if cat === 'image'}
 									<Image size={16} class="text-blue-400 shrink-0" />
@@ -1287,7 +1287,7 @@
 
 <!-- File preview modal -->
 {#if previewFile}
-	{@const cat = fileCategory(previewFile.name)}
+	{const cat = $derived(fileCategory(previewFile.name))}
 	<div class="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm" role="button" tabindex="-1" onclick={() => { if (!editing) previewFile = null; }} onkeydown={(e) => { if (e.key === 'Escape' && !editing) previewFile = null; }}>
 		<div class="relative flex flex-col max-w-[90vw] max-h-[90vh] rounded-lg border border-border bg-[#0f1117] shadow-2xl" role="presentation" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.stopPropagation()}>
 			<!-- Header -->

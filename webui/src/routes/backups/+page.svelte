@@ -968,7 +968,7 @@
 						     everything under a pool without picking subvolumes
 						     individually. -->
 						{#each filesystems.filter(f => f.mounted) as fs}
-							{@const path = `/fs/${fs.name}`}
+							{const path = $derived(`/fs/${fs.name}`)}
 							<label class="flex items-center gap-2 text-sm cursor-pointer rounded px-2 py-1 hover:bg-muted/30 {selectedSources.has(path) ? 'bg-muted/20' : ''}">
 								<input type="checkbox" checked={selectedSources.has(path)} onchange={() => toggleSource(path)} class="rounded border-input" />
 								<span class="font-mono text-xs">{path}</span>
@@ -977,7 +977,7 @@
 						{/each}
 						<!-- Subvolumes -->
 						{#each subvolumes as sv}
-							{@const path = `/fs/${sv.filesystem}/${sv.name}`}
+							{const path = $derived(`/fs/${sv.filesystem}/${sv.name}`)}
 							<label class="flex items-center gap-2 text-sm cursor-pointer rounded px-2 py-1 hover:bg-muted/30 {selectedSources.has(path) ? 'bg-muted/20' : ''}">
 								<input type="checkbox" checked={selectedSources.has(path)} onchange={() => toggleSource(path)} class="rounded border-input" />
 								<span class="font-mono text-xs">{path}</span>
@@ -1014,7 +1014,7 @@
 						<div class="mt-1 flex gap-2">
 							<Input id="bk-local-path" bind:value={newLocalPath} placeholder="/fs/first/backups" class="font-mono" />
 							{#if newLocalPath && newLocalPath.match(/^\/fs\/\w+\//)}
-								{@const parts = newLocalPath.match(/^\/fs\/(\w+)\/(.+)/)}
+								{const parts = $derived(newLocalPath.match(/^\/fs\/(\w+)\/(.+)/))}
 								{#if parts}
 									<Button size="sm" variant="secondary" onclick={async () => {
 										await withToast(
@@ -1133,8 +1133,8 @@
 	{:else}
 		<div class="space-y-3">
 			{#each profiles as profile}
-				{@const canManageProfile = canOperateBackups && (isAdmin || !profileHasSystemSources(profile))}
-				{@const profileSchedule = profile.schedule?.trim()}
+				{const canManageProfile = $derived(canOperateBackups && (isAdmin || !profileHasSystemSources(profile)))}
+				{const profileSchedule = $derived(profile.schedule?.trim())}
 				<Card>
 					<CardContent class="pt-4 pb-4">
 						<div class="flex items-start justify-between">
@@ -1145,7 +1145,7 @@
 										{profile.repo_initialized ? 'Ready' : 'Not initialized'}
 									</Badge>
 									{#if activeJobs[profile.id]}
-										{@const job = activeJobs[profile.id]}
+										{const job = $derived(activeJobs[profile.id])}
 										<Badge variant="outline" class="text-[0.6rem] animate-pulse">
 											{job.kind === 'init_repo' ? 'Initializing…' : job.kind === 'run_backup' ? 'Backing up…' : job.kind === 'restore' ? 'Restoring…' : 'Checking…'}
 										</Badge>
@@ -1156,7 +1156,7 @@
 										{/if}
 									{/if}
 									{#if profileSchedule}
-										{@const scheduleEntry = scheduleEntries[profile.id]}
+										{const scheduleEntry = $derived(scheduleEntries[profile.id])}
 										<Badge variant="outline" class="text-[0.6rem]">{describeSchedule(profileSchedule)}</Badge>
 										{#if scheduleEntry?.next_run_at}
 											<span class="text-[0.6rem] text-muted-foreground">Next: {formatScheduleTimestamp(scheduleEntry.next_run_at)}</span>

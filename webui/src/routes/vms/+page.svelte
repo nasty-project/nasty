@@ -1445,7 +1445,7 @@
 				{#if usbDevices.length > 0}
 					<div class="mt-1 max-h-40 overflow-y-auto rounded border border-input p-2 space-y-1">
 						{#each usbDevices as dev}
-							{@const key = `${dev.vendor_id}:${dev.product_id}`}
+							{const key = $derived(`${dev.vendor_id}:${dev.product_id}`)}
 							<label class="flex items-start gap-2 text-xs cursor-pointer hover:bg-muted/30 rounded p-1">
 								<input
 									type="checkbox"
@@ -1492,7 +1492,7 @@
 					<span class="font-mono text-xs">{newDiskCreate ? `vms/${newName} (${newDiskSize} GiB, new)` : newDisk}</span>
 				{/if}
 				{#if newIsos.some(Boolean)}
-					{@const selectedIsos = newIsos.filter(Boolean)}
+					{const selectedIsos = $derived(newIsos.filter(Boolean))}
 					<span class="text-muted-foreground">CD-ROM{selectedIsos.length > 1 ? 's' : ''}</span>
 					<span class="font-mono text-xs">{selectedIsos.join(', ')}</span>
 				{/if}
@@ -1547,7 +1547,7 @@
 							<Badge variant="secondary" class="ml-2 text-[0.6rem]">autostart</Badge>
 						{/if}
 						{#if lockedFsByVm.get(vm.name)}
-							{@const blockingFs = lockedFsByVm.get(vm.name)!}
+							{const blockingFs = $derived(lockedFsByVm.get(vm.name)!)}
 							<button
 								type="button"
 								onclick={(e) => { e.stopPropagation(); unlockBlockingFs(blockingFs); }}
@@ -1737,8 +1737,8 @@
 										<div>
 											<span class="text-xs text-muted-foreground">CD-ROM ISOs</span>
 											{#if !vm.running}
-												{@const currentCdroms = vm.cdroms ?? (vm.boot_iso ? [vm.boot_iso] : [])}
-												{@const rows = [...currentCdroms, ...Array(pendingCdromRows[vm.id] ?? 0).fill('')]}
+												{const currentCdroms = $derived(vm.cdroms ?? (vm.boot_iso ? [vm.boot_iso] : []))}
+												{const rows = $derived([...currentCdroms, ...Array(pendingCdromRows[vm.id] ?? 0).fill('')])}
 												{#each rows as iso, i (i)}
 													<div class="mt-0.5 flex items-center gap-1">
 														<select value={iso}
@@ -1770,7 +1770,7 @@
 												<Button size="xs" variant="outline" class="mt-1"
 													onclick={() => pendingCdromRows[vm.id] = (pendingCdromRows[vm.id] ?? 0) + 1}>+ Add ISO</Button>
 											{:else}
-												{@const cdroms = vm.cdroms ?? (vm.boot_iso ? [vm.boot_iso] : [])}
+												{const cdroms = $derived(vm.cdroms ?? (vm.boot_iso ? [vm.boot_iso] : []))}
 												{#if cdroms.length === 0}
 													<div class="mt-0.5 text-xs font-mono">None</div>
 												{:else}
@@ -1791,7 +1791,7 @@
 									{:else}
 										<div class="space-y-1">
 											{#each vm.disks as disk, i}
-												{@const sv = blockSubvolumes.find(s => disk.source ? `${s.path}/vol.img` === disk.source : s.block_device === disk.path || `${s.path}/vol.img` === disk.path)}
+												{const sv = $derived(blockSubvolumes.find(s => disk.source ? `${s.path}/vol.img` === disk.source : s.block_device === disk.path || `${s.path}/vol.img` === disk.path))}
 												<div class="flex flex-wrap items-center gap-3 rounded bg-secondary/50 px-2 py-1.5">
 													<span class="font-mono text-xs font-semibold">Disk {i}</span>
 													{#if sv}
@@ -1848,8 +1848,8 @@
 										</div>
 									{/if}
 									{#if !vm.running}
-										{@const attachedPaths = new Set(vm.disks.map(d => d.path))}
-										{@const available = freeDisks.filter(s => s.block_device && !attachedPaths.has(s.block_device))}
+										{const attachedPaths = $derived(new Set(vm.disks.map(d => d.path)))}
+										{const available = $derived(freeDisks.filter(s => s.block_device && !attachedPaths.has(s.block_device)))}
 											{#if !diskInventoryReady}<p class="text-xs text-destructive">Disk usage could not be verified. Existing disk attachment is disabled.</p>{/if}
 										<Button variant="outline" size="xs" class="mt-2" onclick={async () => { await loadFilesystems(); createDiskVm = vm.id; extraDiskFs = filesystems.find(f => f.mounted)?.name ?? ''; extraDiskName = `${vm.name}-data`; extraDiskSize = 10; }}>Create new disk</Button>
 										{#if createDiskVm === vm.id}
@@ -2005,8 +2005,8 @@
 										</div>
 									{/if}
 									{#if !vm.running}
-										{@const assignedKeys = new Set((vm.usb_devices ?? []).map(d => `${d.vendor_id}:${d.product_id}`))}
-										{@const availableUsb = usbDevices.filter(d => !assignedKeys.has(`${d.vendor_id}:${d.product_id}`))}
+										{const assignedKeys = $derived(new Set((vm.usb_devices ?? []).map(d => `${d.vendor_id}:${d.product_id}`)))}
+										{const availableUsb = $derived(usbDevices.filter(d => !assignedKeys.has(`${d.vendor_id}:${d.product_id}`)))}
 										{#if availableUsb.length > 0}
 											{#if editUsbVm === vm.id}
 												<div class="mt-2 max-h-32 overflow-y-auto rounded border p-2 space-y-1">
@@ -2191,7 +2191,7 @@
 							>
 								<option value="">Select a target…</option>
 								{#each blockSubvolumes as sv}
-									{@const tooSmall = !!importInfo && !!sv.volsize_bytes && sv.volsize_bytes < importInfo.virtual_size}
+									{const tooSmall = $derived(!!importInfo && !!sv.volsize_bytes && sv.volsize_bytes < importInfo.virtual_size)}
 									<option value={`${sv.filesystem}/${sv.name}`} disabled={tooSmall}>
 										{sv.filesystem}/{sv.name}
 										({sv.volsize_bytes ? formatSize(sv.volsize_bytes) : '—'}, {sv.block_device})
@@ -2287,9 +2287,9 @@
 			<div class="flex items-center justify-end gap-2 px-4 py-2 border-t border-border">
 				{#if !importBusy && !importDone}
 					<Button variant="ghost" size="sm" onclick={closeImportModal} disabled={importCreating}>Cancel</Button>
-					{@const targetReady = importTargetMode === 'existing'
+					{const targetReady = $derived(importTargetMode === 'existing'
 						? !!importTargetKey
-						: !!importNewSvFs && !!importNewSvName && importNewSvSize > 0}
+						: !!importNewSvFs && !!importNewSvName && importNewSvSize > 0)}
 					<Button
 						size="sm"
 						onclick={startImport}

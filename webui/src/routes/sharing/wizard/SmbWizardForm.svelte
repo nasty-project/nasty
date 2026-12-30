@@ -170,7 +170,7 @@
 			<Card class="mt-3 max-w-md">
 				<CardContent class="pt-4">
 					<h3 class="mb-4 text-lg font-semibold">New System User</h3>
-					{@const inlinePwMismatch = !!inlinePasswordConfirm && inlinePassword !== inlinePasswordConfirm}
+					{const inlinePwMismatch = $derived(!!inlinePasswordConfirm && inlinePassword !== inlinePasswordConfirm)}
 					<div class="mb-4">
 						<Label for="inline-username">Username {#if !inlineUsername && createUserTried}<span class="text-xs font-normal text-amber-500">required</span>{/if}</Label>
 						<Input id="inline-username" bind:value={inlineUsername} placeholder="johndoe" autocomplete="off" class="mt-1 {requiredFieldCls(!inlineUsername, createUserTried)}" />

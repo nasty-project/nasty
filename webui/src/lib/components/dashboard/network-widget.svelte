@@ -38,8 +38,8 @@
 		{:else}
 			<div class="divide-y divide-border">
 				{#each shown as iface (iface.name)}
-					{@const rate = rates.get(iface.name)}
-					{@const addresses = ipv4(iface.addresses)}
+					{const rate = $derived(rates.get(iface.name))}
+					{const addresses = $derived(ipv4(iface.addresses))}
 					<div class={density === 'compact' ? 'py-2 first:pt-0 last:pb-0' : 'py-2.5 first:pt-0 last:pb-0'}>
 						<div class="mb-1.5 flex flex-wrap items-center gap-2"><span class="text-sm font-semibold">{iface.name}</span><span class="h-2 w-2 rounded-full {iface.up ? 'bg-emerald-400' : 'bg-red-400'}"></span><span class="sr-only">{iface.up ? 'up' : 'down'}</span>{#if iface.speed_mbps}<span class="text-xs text-muted-foreground">{iface.speed_mbps >= 1000 ? `${iface.speed_mbps / 1000}G` : `${iface.speed_mbps}M`}</span>{/if}{#if addresses.length > 0}<span class="ml-auto font-mono text-xs">{addresses.join(', ')}</span>{/if}</div>
 						<div class="mb-2 flex gap-5 text-xs"><span><b class="text-muted-foreground">RX</b> <span class="tabular-nums font-semibold">{rate ? `${formatBytes(rate.rxRate)}/s` : '-'}</span></span><span><b class="text-muted-foreground">TX</b> <span class="tabular-nums font-semibold">{rate ? `${formatBytes(rate.txRate)}/s` : '-'}</span></span><span class="ml-auto tabular-nums text-muted-foreground">{formatBytes(iface.rx_bytes + iface.tx_bytes)} total</span></div>

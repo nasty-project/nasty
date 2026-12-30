@@ -260,10 +260,10 @@
 					{busy ? 'Starting…' : 'Begin enrollment'}
 				</Button>
 			{:else if enrollment.phase.kind === 'overlay_written'}
-				{@const rebuildStatus = enrollment.rebuild.status}
-				{@const rebuildRunning = rebuildStatus === 'running'}
-				{@const rebuildSucceeded = rebuildStatus === 'succeeded' || (enrollment.keys_staged && rebuildStatus === 'not_run')}
-				{@const rebuildFailed = rebuildStatus === 'failed'}
+				{const rebuildStatus = $derived(enrollment.rebuild.status)}
+				{const rebuildRunning = $derived(rebuildStatus === 'running')}
+				{const rebuildSucceeded = $derived(rebuildStatus === 'succeeded' || (enrollment.keys_staged && rebuildStatus === 'not_run'))}
+				{const rebuildFailed = $derived(rebuildStatus === 'failed')}
 
 				<ol class="mb-4 list-decimal space-y-4 pl-5 text-sm">
 					<li>
@@ -306,7 +306,7 @@
 							<pre class="mt-2 max-h-64 overflow-auto rounded border border-border bg-black/50 p-2 text-[10px] leading-tight text-muted-foreground">{enrollment.rebuild.journal_tail.join('\n')}</pre>
 						{/if}
 					</li>
-					<li class:opacity-50={!rebuildSucceeded}>
+					<li class={{ 'opacity-50': !rebuildSucceeded }}>
 						<strong>Reboot into BIOS / UEFI setup</strong> and put firmware in <em>Setup Mode</em>.
 						{#if hint}
 							<div class="mt-2 rounded border border-border bg-muted/30 p-3 text-xs">
@@ -321,7 +321,7 @@
 							</div>
 						</div>
 					</li>
-					<li class:opacity-50={!rebuildSucceeded}>
+					<li class={{ 'opacity-50': !rebuildSucceeded }}>
 						<strong>Reboot back into NASty.</strong>
 						systemd-boot will auto-enroll the staged keys on this boot (Setup Mode is required for the firmware to accept them). NASty's engine detects the transition automatically; this wizard will advance to the post-enrollment step.
 					</li>

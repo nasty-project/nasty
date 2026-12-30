@@ -470,7 +470,7 @@
 			<h2 class="mb-3 text-lg font-semibold">{section.title}</h2>
 			<div class="space-y-1.5">
 				{#each section.entries as entry}
-					{@const hasDetail = !!entry.detail}
+					{const hasDetail = $derived(!!entry.detail)}
 					<Card class="overflow-hidden">
 						<button
 							class="w-full text-left px-4 py-3 flex items-start gap-3 {hasDetail ? 'cursor-pointer hover:bg-accent/50' : 'cursor-default'} transition-colors"

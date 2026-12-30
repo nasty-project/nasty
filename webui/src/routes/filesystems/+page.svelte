@@ -1574,8 +1574,8 @@
 						<div class="space-y-1.5">
 							{#each availableDevices() as dev}
 								{#if dev.dev_type === 'free'}
-									{@const diskPath = dev.path.replace(':free', '')}
-									{@const existingParts = devices.filter(d => d.dev_type === 'part' && d.path.startsWith(diskPath))}
+									{const diskPath = $derived(dev.path.replace(':free', ''))}
+									{const existingParts = $derived(devices.filter(d => d.dev_type === 'part' && d.path.startsWith(diskPath)))}
 									<div class="rounded-lg border border-border overflow-hidden">
 										<label class="flex cursor-pointer flex-col gap-1 px-3 py-2 text-sm
 											{selectedPaths.includes(dev.path) ? 'border-primary bg-primary/5' : 'hover:bg-secondary/50'}">
@@ -1649,7 +1649,7 @@
 
 			<!-- Step 2: Tiering Profile -->
 			{:else if wizardStep === 2}
-				{@const profiles = buildProfiles()}
+				{const profiles = $derived(buildProfiles())}
 				<div class="mb-4 space-y-3">
 					{#each profiles as profile}
 						<button
@@ -1718,7 +1718,7 @@
 											{#each [['nvme', 'Writes + Metadata', 'border-violet-800/50 bg-violet-950/30'],
 											         ['ssd', 'Read Cache', 'border-blue-800/50 bg-blue-950/30'],
 											         ['hdd', 'Cold Storage', 'border-amber-800/50 bg-amber-950/30']] as [cls, role, colors]}
-												{@const devs = selectedDeviceObjects().filter(d => d.device_class === cls)}
+												{const devs = $derived(selectedDeviceObjects().filter(d => d.device_class === cls))}
 												{#if devs.length > 0}
 													<div>
 														<div class="mb-1 text-[10px] text-muted-foreground uppercase tracking-wide">{role}</div>
@@ -1795,7 +1795,7 @@
 
 			<!-- Step 3: Review + Options -->
 			{:else if wizardStep === 3}
-				{@const profile = activeProfile()}
+				{const profile = $derived(activeProfile())}
 				<div class="mb-5 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
 					<span class="text-muted-foreground">Name</span>
 					<span class="font-mono">{newName}</span>
@@ -1894,17 +1894,17 @@
 				{/if}
 
 				{#if selectedPaths.length > 0}
-					{@const rawTotal = selectedDeviceObjects().reduce(
+					{const rawTotal = $derived(selectedDeviceObjects().reduce(
 						(sum, d) => sum + d.size_bytes,
 						0
-					)}
-					{@const fsCapacity = Math.floor(rawTotal * BCACHEFS_FS_OVERHEAD)}
-					{@const usable = estimateUsableBytes(
+					))}
+					{const fsCapacity = $derived(Math.floor(rawTotal * BCACHEFS_FS_OVERHEAD))}
+					{const usable = $derived(estimateUsableBytes(
 						fsCapacity,
 						selectedPaths.length,
 						replicas,
 						erasureCode
-					)}
+					))}
 					<div class="mb-5 rounded-lg border border-border bg-secondary/20 p-4 text-sm">
 						<div class="mb-2 flex items-center gap-2">
 							<span class="font-medium">Storage estimate</span>
@@ -2249,7 +2249,7 @@
 							{/if}
 						{/if}
 						{#if fs.mounted}
-							{@const sc = scrubStatuses[fs.name]}
+							{const sc = $derived(scrubStatuses[fs.name])}
 							<Button
 								variant="secondary"
 								size="xs"
@@ -2267,7 +2267,7 @@
 				</div>
 
 				{#if !fs.mounted && fs.last_mount_error}
-					{@const e = fs.last_mount_error}
+					{const e = $derived(fs.last_mount_error)}
 					<div class="mt-3 rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm">
 						<p class="font-medium text-destructive">Last mount failed</p>
 						<p class="mt-0.5 text-foreground">{e.message}</p>
@@ -2309,8 +2309,8 @@
 				{/if}
 
 				{#if !fs.mounted}
-					{@const fsck = fsckStatuses[fs.name]}
-					{@const locked = fs.options.encrypted && fs.options.locked}
+					{const fsck = $derived(fsckStatuses[fs.name])}
+					{const locked = $derived(fs.options.encrypted && fs.options.locked)}
 					<div class="mt-3 rounded-md border border-border p-3">
 						<div class="flex flex-wrap items-center gap-2">
 							<span class="text-xs font-medium">Filesystem check (fsck)</span>
@@ -2351,14 +2351,14 @@
 				{/if}
 
 				{#if fs.total_bytes > 0}
-					{@const fsReplicas = fs.options.data_replicas ?? 1}
-					{@const fsEc = fs.options.erasure_code ?? false}
-					{@const showUsable = fsReplicas > 1 || fsEc}
-					{@const fsUsable = showUsable
+					{const fsReplicas = $derived(fs.options.data_replicas ?? 1)}
+					{const fsEc = $derived(fs.options.erasure_code ?? false)}
+					{const showUsable = $derived(fsReplicas > 1 || fsEc)}
+					{const fsUsable = $derived(showUsable
 						? estimateUsableBytes(fs.total_bytes, fs.devices.length, fsReplicas, fsEc)
-						: fs.total_bytes}
-					{@const deviceCount = fs.devices.length}
-					{@const chip = scrubChip(scrubStatuses[fs.name])}
+						: fs.total_bytes)}
+					{const deviceCount = $derived(fs.devices.length)}
+					{const chip = $derived(scrubChip(scrubStatuses[fs.name]))}
 					<div class="mt-3">
 						<div class="mb-1 h-1.5 overflow-hidden rounded-full bg-secondary">
 							<div class="h-full rounded-full bg-primary" style="width: {(fs.used_bytes / fs.total_bytes) * 100}%"></div>
@@ -2433,7 +2433,7 @@
 							{#if targetOptions(fs).length === 0}
 								<p class="text-xs text-muted-foreground">No device labels set. Label devices (e.g. <span class="font-mono">ssd.fast</span>, <span class="font-mono">hdd.bulk</span>) in the device table above, then point targets at them here.</p>
 							{:else}
-								{@const targets = targetOptions(fs)}
+								{const targets = $derived(targetOptions(fs))}
 								{#snippet targetOpts()}
 									<option value="">none</option>
 									{#each targets as t}<option value={t.value}>{t.value}{t.group ? ` — group (${t.count})` : ''}</option>{/each}
@@ -2698,7 +2698,7 @@
 											{#if dev.missing}
 												<span class="rounded bg-red-950 px-2 py-0.5 text-xs font-semibold text-red-400" title="Member device is gone — force-remove it from the pool">missing</span>
 											{:else if dev.state !== null}
-												{@const ds = devDisplayState(dev)}
+												{const ds = $derived(devDisplayState(dev))}
 												<span class="rounded px-2 py-0.5 text-xs font-semibold {stateColor(ds)}">
 													{ds}
 												</span>
@@ -2713,16 +2713,16 @@
 											<td class="p-2 font-mono text-xs text-muted-foreground" title={dev.uuid ?? ''}>{dev.uuid ? dev.uuid.slice(0, 8) : '—'}</td>
 										{/if}
 										{#if colOn('size')}
-											{@const blk = deviceBlock(dev.path)}
+											{const blk = $derived(deviceBlock(dev.path))}
 											<td class="p-2 font-mono text-xs text-muted-foreground">{blk ? formatBytes(blk.size_bytes) : '—'}</td>
 										{/if}
 										{#if colOn('type')}
-											{@const blk = deviceBlock(dev.path)}
+											{const blk = $derived(deviceBlock(dev.path))}
 											<td class="p-2 text-xs text-muted-foreground uppercase">{blk?.device_class ?? '—'}</td>
 										{/if}
 										{#if colOn('rotational')}
-											{@const blk = deviceBlock(dev.path)}
-											{@const mismatch = dev.rotational === true && blk != null && !blk.rotational}
+											{const blk = $derived(deviceBlock(dev.path))}
+											{const mismatch = $derived(dev.rotational === true && blk != null && !blk.rotational)}
 											<td class="p-2 text-xs">
 												{#if dev.rotational == null}
 													<span class="text-muted-foreground">—</span>
@@ -2734,15 +2734,15 @@
 											</td>
 										{/if}
 										{#if colOn('model')}
-											{@const blk = deviceBlock(dev.path)}
+											{const blk = $derived(deviceBlock(dev.path))}
 											<td class="p-2 text-xs text-muted-foreground">{blk?.model ?? '—'}</td>
 										{/if}
 										{#if colOn('serial')}
-											{@const blk = deviceBlock(dev.path)}
+											{const blk = $derived(deviceBlock(dev.path))}
 											<td class="p-2 font-mono text-xs text-muted-foreground">{blk?.serial ?? '—'}</td>
 										{/if}
 										{#if colOn('clean')}
-											{@const errTotal = devErrorTotal(dev)}
+											{const errTotal = $derived(devErrorTotal(dev))}
 											<td class="p-2 text-xs">
 												{#if errTotal === null}
 													<span class="text-muted-foreground">—</span>
@@ -2771,8 +2771,8 @@
 										<td class="p-2 w-px whitespace-nowrap">
 											<div class="flex gap-1.5 items-center">
 											{#if fs.mounted && dev.missing}
-												{@const reattach = reattachPath(fs, dev)}
-												{@const busy = !!busyDevices[dev.path] || (reattach != null && !!busyDevices[reattach])}
+												{const reattach = $derived(reattachPath(fs, dev))}
+												{const busy = $derived(!!busyDevices[dev.path] || (reattach != null && !!busyDevices[reattach]))}
 												{#if reattach}
 													<Button size="xs" disabled={busy} onclick={() => onlineDevice(fs.name, reattach)} title="Re-attach {reattach} to this pool with its data intact">Bring online</Button>
 												{:else}
@@ -2784,8 +2784,8 @@
 													<Button variant="destructive" size="xs" disabled={busy} onclick={() => removeMissingDevice(fs.name, dev)}>Remove (force)</Button>
 												{/if}
 											{:else if fs.mounted}
-												{@const ds = devDisplayState(dev)}
-												{@const busy = !!busyDevices[dev.path]}
+												{const ds = $derived(devDisplayState(dev))}
+												{const busy = $derived(!!busyDevices[dev.path])}
 												{#if runningRemoval(fs.name, dev.path)}
 													<span class="text-xs text-muted-foreground">Removing…</span>
 												{:else if ds === 'evacuating'}
@@ -2843,9 +2843,9 @@
 										<p class="text-sm text-muted-foreground">No available devices. Wipe or prepare them in <Button size="xs" onclick={() => goto('/disks')}>Disks</Button></p>
 									{:else}
 										{#each availableDevicesForAdd() as dev}
-											{@const smart = smartFor(dev.path)}
-											{@const kind = addCandidateKind(dev, fs)}
-											{@const selectable = kind === 'plain' || kind === 'foreign'}
+											{const smart = $derived(smartFor(dev.path))}
+											{const kind = $derived(addCandidateKind(dev, fs))}
+											{const selectable = $derived(kind === 'plain' || kind === 'foreign')}
 											<label class="flex items-start gap-2 rounded-md border border-border/50 p-2 text-sm {selectable ? 'cursor-pointer hover:bg-secondary/40' : ''} {addDevicePath === dev.path ? 'border-primary bg-primary/5' : ''}">
 												<input type="radio" name="add-device" value={dev.path} bind:group={addDevicePath} disabled={!selectable} class="mt-0.5 h-4 w-4 shrink-0" />
 												<span class="min-w-0 flex-1">

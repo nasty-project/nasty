@@ -2235,8 +2235,8 @@
 								<p class="mt-2 text-xs text-green-600">Moved. Old copy left at <code>{appdataRelocate.old_path}</code> — delete it once you've verified the apps.{#if appdataRelocate.error} {appdataRelocate.error}{/if}</p>
 							{/if}
 							{#if status.appdata_path}
-								{@const currentFs = status.appdata_path.match(/^\/fs\/([^/]+)\//)?.[1]}
-								{@const targets = filesystems.filter(f => f.name !== currentFs)}
+								{const currentFs = $derived(status.appdata_path.match(/^\/fs\/([^/]+)\//)?.[1])}
+								{const targets = $derived(filesystems.filter(f => f.name !== currentFs))}
 								{#if targets.length > 0}
 									<div class="mt-2 flex items-center gap-2">
 										<select bind:value={appdataTargetFs} class="h-8 flex-1 rounded-md border border-input bg-transparent px-2 text-xs">
@@ -2369,9 +2369,9 @@
 				     hits Install with an empty field. The invalid-format
 				     check stays always-on (user just typed something wrong,
 				     they want to know immediately). -->
-				{@const appNameMissing = !editingApp && !newName && installTried}
-				{@const appNameInvalid = !!newName && !(editingApp ? isValidExistingAppName(newName) : isValidAppName(newName))}
-				{@const imageMissing = !editingApp && !newImage && installTried}
+				{const appNameMissing = $derived(!editingApp && !newName && installTried)}
+				{const appNameInvalid = $derived(!!newName && !(editingApp ? isValidExistingAppName(newName) : isValidAppName(newName)))}
+				{const imageMissing = $derived(!editingApp && !newImage && installTried)}
 				<div class="mb-4">
 					<Label for="app-name">App Name {#if appNameMissing}<span class="text-xs font-normal text-amber-500">required</span>{/if}</Label>
 					<Input id="app-name" value={newName} oninput={(e) => { newName = (e.currentTarget as HTMLInputElement).value.toLowerCase(); }} placeholder="whoami" class="mt-1 {requiredFieldCls(appNameMissing || appNameInvalid)}" disabled={!!editingApp} />
@@ -2451,7 +2451,7 @@
 						</div>
 					{/if}
 					{#each newPorts as port, i}
-						{@const hasConflict = portConflicts.some(c => c.port === (parseInt(port.host_port) || port.container_port))}
+						{const hasConflict = $derived(portConflicts.some(c => c.port === (parseInt(port.host_port) || port.container_port)))}
 						<div class="grid grid-cols-[1fr_90px_176px_64px_auto] gap-2 mt-1 items-center">
 							<Input bind:value={port.name} placeholder="e.g. http" class="h-8 text-xs" />
 							<Input bind:value={port.host_port} placeholder={String(port.container_port)} class="h-8 text-xs {hasConflict ? 'border-amber-500 ring-1 ring-amber-500/50' : ''}" oninput={() => checkPortConflicts(editingApp ?? undefined)} />
@@ -2470,7 +2470,7 @@
 					{#if portConflicts.length > 0}
 						<div class="mt-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-400">
 							{#each portConflicts as c}
-								{@const isAuto = newPorts.some(p => !p.host_port && p.container_port === c.port)}
+								{const isAuto = $derived(newPorts.some(p => !p.host_port && p.container_port === c.port))}
 								<div>Port {c.port} is already in use by <span class="font-semibold">{c.used_by}</span>{#if isAuto} — set an Exposed port to avoid the conflict{/if}</div>
 							{/each}
 						</div>
@@ -2497,7 +2497,7 @@
 						</div>
 					{/if}
 					{#each newEnvs as env, i}
-						{@const greyed = env.is_image_default && !env.overriding}
+						{const greyed = $derived(env.is_image_default && !env.overriding)}
 						<div class="grid grid-cols-[1fr_1fr_auto] gap-2 mt-1 items-center" title={greyed ? "Image default — click Override to change." : ""}>
 							<Input bind:value={env.name} placeholder="Name" class="h-8 text-xs {greyed ? 'opacity-60' : ''}" disabled={greyed} />
 							<Input bind:value={env.value} placeholder="Value" class="h-8 text-xs {greyed ? 'opacity-60' : ''}" disabled={greyed} />
@@ -2618,9 +2618,9 @@
 				<!-- composeTried gates the amber treatment so the form opens
 				     clean. composeNameInvalid stays always-on because that's
 				     "you typed something invalid", not "you forgot a field". -->
-				{@const composeNameMissing = !editingCompose && !composeName && composeTried}
-				{@const composeNameInvalid = !!composeName && !(editingCompose ? isValidExistingAppName(composeName) : isValidAppName(composeName))}
-				{@const composeContentMissing = !composeContent.trim() && composeTried}
+				{const composeNameMissing = $derived(!editingCompose && !composeName && composeTried)}
+				{const composeNameInvalid = $derived(!!composeName && !(editingCompose ? isValidExistingAppName(composeName) : isValidAppName(composeName)))}
+				{const composeContentMissing = $derived(!composeContent.trim() && composeTried)}
 				<!-- Compose form: two columns at lg+ — form on the left, warnings + ingress picker on the right. -->
 				<div class="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,360px)]">
 					<div>
@@ -2730,8 +2730,8 @@
 							<div class="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-400">
 								<p class="mb-1 font-medium">Port conflicts</p>
 								{#each portConflicts as c}
-									{@const alt = c.port < 1000 ? c.port + 8000 : c.port + 1}
-									{@const lineNo = composePortLineMap.get(c.port)}
+									{const alt = $derived(c.port < 1000 ? c.port + 8000 : c.port + 1)}
+									{const lineNo = $derived(composePortLineMap.get(c.port))}
 								<div><span class="font-semibold">Line {lineNo}:</span> port {c.port} is already in use by <span class="font-semibold">{c.used_by}</span> — change to e.g. <code>{alt}</code></div>
 								{/each}
 							</div>
@@ -2740,7 +2740,7 @@
 							<div class="rounded-md border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-400">
 								<p class="mb-1 font-medium">Missing devices</p>
 								{#each deviceMissing as d}
-									{@const lineNo = composeDeviceLineMap.get(d.path)}
+									{const lineNo = $derived(composeDeviceLineMap.get(d.path))}
 									<div>
 										<span class="font-semibold">Line {lineNo}:</span> device <code>{d.path}</code> doesn't exist on this host
 										{#if !d.parent_exists}
@@ -2753,15 +2753,15 @@
 							</div>
 						{/if}
 						{#if volumeMismatches.length > 0}
-							{@const fsMissing = volumeMismatches.filter(m => m.filesystem_missing)}
-							{@const ownerMismatches = volumeMismatches.filter(m => !m.filesystem_missing)}
+							{const fsMissing = $derived(volumeMismatches.filter(m => m.filesystem_missing))}
+							{const ownerMismatches = $derived(volumeMismatches.filter(m => !m.filesystem_missing))}
 							{#if fsMissing.length > 0}
 								<div class="rounded-md border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-400">
 									<p class="mb-2 font-medium">
 										Bind source points at a filesystem that isn't mounted — fix the source path, the deploy will fail otherwise.
 									</p>
 									{#each fsMissing as m}
-										{@const fsName = m.host_path.replace(/^\/fs\//, '').split('/')[0]}
+										{const fsName = $derived(m.host_path.replace(/^\/fs\//, '').split('/')[0])}
 										<div class="mb-1 last:mb-0">
 											<span class="font-semibold">Line {m.line ?? '?'}:</span>
 											<code>{m.host_path}</code> — no filesystem is mounted at
@@ -2776,9 +2776,9 @@
 										Bind-mount permissions don't match the container's <code>user:</code> — the container will likely fail with <em>Permission denied</em>.
 									</p>
 									{#each aggregateOwnerMismatches(ownerMismatches) as group}
-										{@const m = group.parent}
-										{@const expectedLabel = `${m.expected_uid}:${m.expected_gid ?? m.expected_uid}`}
-										{@const nested = group.descendants.length}
+										{const m = $derived(group.parent)}
+										{const expectedLabel = $derived(`${m.expected_uid}:${m.expected_gid ?? m.expected_uid}`)}
+										{const nested = $derived(group.descendants.length)}
 										<div class="mb-2 last:mb-0">
 											<div>
 												<span class="font-semibold">Line {m.line ?? '?'}:</span>
@@ -2992,7 +2992,7 @@
 			</thead>
 			<tbody>
 				{#each sorted as app}
-					{@const s = appStats[app.name]}
+					{const s = $derived(appStats[app.name])}
 					<tr class="border-b border-border hover:bg-muted/30 transition-colors">
 						<td class="p-3">
 							<div class="flex items-center gap-2">
@@ -3009,13 +3009,13 @@
 									</Badge>
 								{/if}
 								{#each appRegistryCredentials(app) as credential}
-									{@const pinned = (app.registry_credential_ids ?? []).includes(credential.id)}
+									{const pinned = $derived((app.registry_credential_ids ?? []).includes(credential.id))}
 									<Badge variant="outline" class="max-w-48 truncate border-cyan-500/40 bg-cyan-500/10 text-[0.6rem] text-cyan-300" title={`${pinned ? 'Pinned' : 'Automatic on next pull'}: ${credential.label} · ${credential.registry}`}>
 										{pinned ? '' : 'auto · '}{credential.label} · {credential.registry}
 									</Badge>
 								{/each}
 								{#if lockedFsByApp.get(app.name)}
-									{@const blockingFs = lockedFsByApp.get(app.name)!}
+									{const blockingFs = $derived(lockedFsByApp.get(app.name)!)}
 									<button
 										type="button"
 										onclick={() => unlockBlockingFs(blockingFs)}
@@ -3048,11 +3048,11 @@
 						</td>
 						<td class="p-3 text-xs font-mono">
 							{#if app.ports && app.ports.length > 0}
-								{@const currentIngress = getIngress(app.name)?.host_port}
+								{const currentIngress = $derived(getIngress(app.name)?.host_port)}
 								<div class="flex flex-wrap items-center gap-1">
 									{#each app.ports as p}
-										{@const isTcp = (p.protocol ?? 'tcp').toLowerCase() === 'tcp'}
-										{@const isIngress = isTcp && currentIngress === p.host_port}
+										{const isTcp = $derived((p.protocol ?? 'tcp').toLowerCase() === 'tcp')}
+										{const isIngress = $derived(isTcp && currentIngress === p.host_port)}
 										{#if isTcp}
 											<button
 												type="button"
@@ -3084,15 +3084,15 @@
 						<td class="p-3">
 							<div class="flex items-center gap-1.5">
 								{#if primaryPort(app)}
-									{@const pp = primaryPort(app)!}
-									{@const ing = getIngress(app.name)}
+									{const pp = $derived(primaryPort(app)!)}
+									{const ing = $derived(getIngress(app.name))}
 									{#if ing}
-										{@const openHref = ing.subdomain
+										{const openHref = $derived(ing.subdomain
 											? `${window.location.protocol}//${ing.subdomain}/`
-											: `/apps/${app.name}/`}
-										{@const openTitle = ing.subdomain
+											: `/apps/${app.name}/`)}
+										{const openTitle = $derived(ing.subdomain
 											? `Reverse proxy: ${ing.subdomain} → :${pp.host_port}`
-											: `Reverse proxy target: ${pp.host_port}`}
+											: `Reverse proxy target: ${pp.host_port}`)}
 										<a href={openHref} target="_blank" class="inline-flex items-center whitespace-nowrap rounded-md border border-blue-500/30 bg-blue-500/10 px-2 py-0.5 text-xs text-blue-400 hover:bg-blue-500/20" title={openTitle}>
 											Open
 										</a>

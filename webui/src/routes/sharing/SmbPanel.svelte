@@ -90,8 +90,8 @@
 						<span class="mr-1 inline-block rounded bg-secondary px-1.5 py-0.5 text-xs">{share.read_only ? 'RO' : 'RW'}</span>
 						{#if share.guest_ok}<span class="mr-1 inline-block rounded bg-secondary px-1.5 py-0.5 text-xs">Guest</span>{/if}
 						{#if share.valid_users.length > 0}
-							{@const userCount = share.valid_users.filter(u => !u.startsWith('@')).length}
-							{@const groupCount = share.valid_users.filter(u => u.startsWith('@')).length}
+							{const userCount = $derived(share.valid_users.filter(u => !u.startsWith('@')).length)}
+							{const groupCount = $derived(share.valid_users.filter(u => u.startsWith('@')).length)}
 							<span class="inline-block rounded bg-secondary px-1.5 py-0.5 text-xs">
 								{#if userCount > 0}{userCount} user{userCount !== 1 ? 's' : ''}{/if}{#if userCount > 0 && groupCount > 0}, {/if}{#if groupCount > 0}{groupCount} group{groupCount !== 1 ? 's' : ''}{/if}
 							</span>

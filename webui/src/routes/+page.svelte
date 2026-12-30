@@ -205,7 +205,8 @@
 		return shouldPollDashboardHealth(hasWidget('compute'), document.hidden);
 	}
 
-	function masonryItem(node: HTMLElement, id: DashboardWidgetId) {
+	/** Attachment: keeps the widget's grid row span in step with its height. */
+	const masonryItem = (id: DashboardWidgetId) => (node: HTMLElement) => {
 		let frame = 0;
 		const update = () => {
 			cancelAnimationFrame(frame);
@@ -221,13 +222,11 @@
 		const observer = new ResizeObserver(update);
 		observer.observe(node);
 		update();
-		return {
-			destroy() {
-				cancelAnimationFrame(frame);
-				observer.disconnect();
-			},
+		return () => {
+			cancelAnimationFrame(frame);
+			observer.disconnect();
 		};
-	}
+	};
 
 	function saveWidgetPlacement(id: DashboardWidgetId, column: number, row: number) {
 		const preferences = dashboardPrefs.value;
@@ -871,7 +870,7 @@
 			{/each}
 			{#if presetTabs.length > 0}<span class="mx-1 mb-2 h-5 w-px bg-border" aria-hidden="true"></span>{/if}
 			{#each dashboardPrefs.value.customViews as view (view.id)}
-				{@const selection = `custom:${view.id}`}
+				{const selection = $derived(`custom:${view.id}`)}
 				<button type="button" role="tab" aria-selected={dashboardSelection === selection} aria-controls="dashboard-panel" tabindex={dashboardSelection === selection ? 0 : -1} onclick={() => void switchDashboard(selection)} onkeydown={handleDashboardTabKeydown} class="-mb-px whitespace-nowrap border-b-2 px-3 py-2 text-sm font-medium transition-colors {dashboardSelection === selection ? 'border-primary text-foreground' : 'border-transparent text-muted-foreground hover:border-border hover:text-foreground'}">{view.name}</button>
 			{/each}
 		</div>
@@ -909,10 +908,10 @@
 			</div>
 		{/if}
 		{#each widgets as widget (widget.id)}
-			{@const position = gridLayout[widget.id]}
-			{@const persistentHeader = widget.id === 'history' && widget.presentation === 'standard'}
+			{const position = $derived(gridLayout[widget.id])}
+			{const persistentHeader = $derived(widget.id === 'history' && widget.presentation === 'standard')}
 			<div
-				use:masonryItem={widget.id}
+				{@attach masonryItem(widget.id)}
 				role="group"
 				aria-label={dashboardWidgetMeta[widget.id].label}
 				data-dashboard-widget={widget.id}
