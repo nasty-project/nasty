@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.2.0 — 2026-12-29
+## v0.2.0 — 2026-12-30
 
 > **This is the bcachefs 1.40 and Linux 7.3 LTS release.** NASty moves to
 > bcachefs 1.40.2, whose kernel module is now written in Rust, on the Linux 7.3
