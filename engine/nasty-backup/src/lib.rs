@@ -73,7 +73,7 @@ pub struct BackupProfile {
     /// cert (strictly safer than "skip verify": a leaked-but-valid
     /// cert on a different host still gets rejected). Public info,
     /// not encrypted on disk; written into a per-profile cacert file
-    /// at runtime that rustic_backend reads via its `cacert` option.
+    /// at runtime that rustic_backend reads via its `http-cacert` option.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trusted_cacert: Option<String>,
 }
@@ -173,7 +173,7 @@ struct ResolvedTargetSecrets {
     /// trusted CA cert (`profile.trusted_cacert`). Materialized by
     /// [`BackupProfile::resolve_runtime`] before the bulk-worker
     /// boundary so the sync `to_backend_options` only needs to pass
-    /// the path through to rustic_backend's `cacert` option.
+    /// the path through to rustic_backend's `http-cacert` option.
     cacert_path: Option<String>,
 }
 
