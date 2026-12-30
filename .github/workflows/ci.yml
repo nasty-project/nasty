@@ -468,8 +468,9 @@ jobs:
             experimental-features = nix-command flakes
 
       - name: Evaluate both ISO derivations
+        # abort-on-warn: evaluation warnings (deprecations) fail the job.
         run: |
           for config in nasty-iso nasty-iso-aarch64; do
-            nix eval --raw ".#nixosConfigurations.$config.config.system.build.isoImage.drvPath"
+            nix eval --option abort-on-warn true --raw ".#nixosConfigurations.$config.config.system.build.isoImage.drvPath"
             echo
           done
