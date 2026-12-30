@@ -261,9 +261,13 @@
         # packages. Both argument sets stay explicit so `callPackage` fills
         # them; nixpkgs' needs `rustPlatform` too.
         kernelModule = if rustModule
-          then { lib, stdenv, kernelModuleMakeFlags, kernel, rustPlatform, llvmPackages }:
+          then { lib, stdenv, kernelModuleMakeFlags, kernel, rustPlatform, llvmPackages, rustc, cargo }:
             withNastyModulePatch (import "${bcachefs-tools}/module-build.nix" base {
               inherit lib stdenv kernelModuleMakeFlags kernel rustPlatform llvmPackages;
+              # Its defaults read the deprecated rustPlatform.rust.{rustc,cargo},
+              # which warn on every evaluation; these are the same packages.
+              moduleRustc = rustc;
+              moduleCargo = cargo;
             })
           else { lib, stdenv, kernelModuleMakeFlags, kernel, rustPlatform }:
             withNastyModulePatch (old.passthru.kernelModule {
