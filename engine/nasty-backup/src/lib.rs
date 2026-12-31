@@ -73,7 +73,7 @@ pub struct BackupProfile {
     /// cert (strictly safer than "skip verify": a leaked-but-valid
     /// cert on a different host still gets rejected). Public info,
     /// not encrypted on disk; written into a per-profile cacert file
-    /// at runtime that rustic_backend reads via its `cacert` option.
+    /// at runtime that rustic_backend reads via its `http-cacert` option.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trusted_cacert: Option<String>,
 }
@@ -173,7 +173,7 @@ struct ResolvedTargetSecrets {
     /// trusted CA cert (`profile.trusted_cacert`). Materialized by
     /// [`BackupProfile::resolve_runtime`] before the bulk-worker
     /// boundary so the sync `to_backend_options` only needs to pass
-    /// the path through to rustic_backend's `cacert` option.
+    /// the path through to rustic_backend's `http-cacert` option.
     cacert_path: Option<String>,
 }
 
@@ -311,18 +311,19 @@ impl BackupTarget {
                 };
                 let mut opts = BackendOptions::default().repository(repo);
                 // rustic_backend's REST client uses the system trust
-                // store by default and doesn't expose a "skip TLS
-                // verify" knob (`rest.rs:189-206` only accepts
-                // retry/timeout/cacert/tls-client-cert). Operators
+                // store by default, and we don't use its
+                // `http-insecure-tls` knob. Operators
                 // serving HTTPS with a self-signed cert (or a Caddy
                 // internal-CA cert, which is what NASty boxes get out
                 // of the box without a public domain) must paste the
                 // server's CA cert into profile.trusted_cacert; we
                 // materialize it to a file at resolve time and hand
-                // the path to rustic via the `cacert` option here.
+                // the path to rustic via the `http-cacert` option here
+                // (named `cacert` before rustic_backend 0.8; unknown
+                // options are ignored silently).
                 if let Some(path) = &resolved.cacert_path {
                     let mut o = BTreeMap::new();
-                    o.insert("cacert".into(), path.clone());
+                    o.insert("http-cacert".into(), path.clone());
                     opts = opts.options(o);
                 }
                 opts
@@ -1838,7 +1839,7 @@ impl BackupService {
 
             let criterion = SnapshotGroupCriterion::default();
             let grouped = Grouped::from_items(snaps, criterion);
-            let now = jiff::Zoned::now();
+            let now = rustic_core::jiff::ZonedDateTime::now();
             let forget = ForgetGroups::from_grouped_snapshots_with_retention(grouped, &keep, &now)
                 .map_err(|e| BackupError::Failed(format!("forget plan: {e}")))?;
 
@@ -2565,6 +2566,28 @@ mod tests {
             opts.repository.as_deref(),
             Some("rest:https://rest.example.com/repo")
         );
+    }
+
+    #[test]
+    fn backend_options_rest_passes_cacert_as_http_cacert() {
+        // rustic_backend ignores option names it doesn't know, so a
+        // stale key would silently drop the operator's trusted CA.
+        let target = BackupTarget::Rest {
+            url: "https://rest.example.com/repo".into(),
+            username: None,
+            password: None,
+            password_encrypted: None,
+        };
+        let resolved = ResolvedTargetSecrets {
+            cacert_path: Some("/run/nasty/backup/ca.pem".into()),
+            ..Default::default()
+        };
+        let opts = target.to_backend_options(&resolved);
+        assert_eq!(
+            opts.options.get("http-cacert").map(String::as_str),
+            Some("/run/nasty/backup/ca.pem")
+        );
+        assert!(!opts.options.contains_key("cacert"));
     }
 
     #[test]

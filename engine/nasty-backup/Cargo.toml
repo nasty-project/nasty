@@ -16,9 +16,8 @@ schemars.workspace = true
 uuid.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 cron = "0.17"
-rustic_core = "0.13.0"
-rustic_backend = "0.7.0"
-jiff = "0.2"
+rustic_core = "0.15.0"
+rustic_backend = "0.9.0"
 url = "2"
 
 [dev-dependencies]
