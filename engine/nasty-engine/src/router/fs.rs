@@ -306,13 +306,20 @@ pub(super) async fn try_route(
                     .mount_maybe_degraded(&p.name, p.degraded)
                     .await
                 {
-                    Ok(v) => match reconcile_block_shares(state).await {
-                        Ok(()) => ok(req, v),
-                        Err(error) => err(
-                            req,
-                            format!("filesystem mounted but block-share recovery failed: {error}"),
-                        ),
-                    },
+                    Ok(v) => {
+                        // Startup backfills quota IDs only for pools mounted at
+                        // boot; give a newly mounted pool's subvolumes usage now.
+                        state.subvolumes.reconcile_project_ids().await;
+                        match reconcile_block_shares(state).await {
+                            Ok(()) => ok(req, v),
+                            Err(error) => err(
+                                req,
+                                format!(
+                                    "filesystem mounted but block-share recovery failed: {error}"
+                                ),
+                            ),
+                        }
+                    }
                     Err(e) => err(req, e),
                 },
                 Err(e) => invalid(req, e),
