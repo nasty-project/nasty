@@ -2870,11 +2870,18 @@ impl FilesystemService {
 
         // Discover unmounted bcachefs filesystems via blkid
         let unmounted = discover_unmounted_bcachefs(&seen_uuids).await;
-        for (uuid, _label, devices) in unmounted {
-            // Infer filesystem name from existing mount directory or fs-state.json.
-            // Note: blkid's LABEL_SUB is the bcachefs per-device tiering label
-            // (e.g. "fast", "slow"), NOT the filesystem name — don't use it.
-            let name = filesystem_name_for_uuid(&state, &uuid);
+        let labels: Vec<String> = unmounted
+            .iter()
+            .map(|(_, label, _)| label.clone())
+            .collect();
+        let mounted_names: Vec<String> = filesystems.iter().map(|f| f.name.clone()).collect();
+        for (uuid, label, devices) in unmounted {
+            // Registered pools keep their name; an unregistered one (created
+            // outside NASty, or by NASty before a reinstall) is named after its
+            // filesystem label, falling back to the UUID prefix.
+            let name = find_fs_name_by_uuid(&state, &uuid)
+                .or_else(|| adoptable_label(&label, &labels, &state, &mounted_names))
+                .unwrap_or_else(|| filesystem_name_for_uuid(&state, &uuid));
 
             let mount_point = format!("{NASTY_MOUNT_BASE}/{name}");
             let has_mount_dir = Path::new(&mount_point).is_dir();
@@ -7108,6 +7115,27 @@ fn filesystem_name_for_uuid(state: &FsState, uuid: &str) -> String {
     find_fs_name_by_uuid(state, uuid).unwrap_or_else(|| uuid.chars().take(8).collect::<String>())
 }
 
+/// The filesystem label as a pool name, if it is a valid name that no
+/// registered pool, mounted pool or other unregistered pool already uses.
+/// Ambiguous labels are skipped so a name never flips between listings.
+fn adoptable_label(
+    label: &str,
+    unmounted_labels: &[String],
+    state: &FsState,
+    mounted_names: &[String],
+) -> Option<String> {
+    let unique = unmounted_labels
+        .iter()
+        .filter(|l| l.as_str() == label)
+        .count()
+        == 1;
+    (validate_create_name(label).is_ok()
+        && unique
+        && !state.contains_key(label)
+        && !mounted_names.iter().any(|n| n == label))
+    .then(|| label.to_string())
+}
+
 fn mounted_filesystem_name(state: &FsState, mount_name: &str, uuid: &str) -> String {
     match state
         .get(mount_name)
@@ -7181,7 +7209,9 @@ async fn discover_unmounted_bcachefs(
                 devname = val.to_string();
             } else if let Some(val) = line.strip_prefix("UUID=") {
                 uuid = val.to_string();
-            } else if let Some(val) = line.strip_prefix("LABEL_SUB=") {
+            } else if let Some(val) = line.strip_prefix("LABEL=") {
+                // Filesystem label (`--fs_label`). LABEL_SUB is the per-device
+                // tiering label ("fast", "slow") and is not a name.
                 label = val.to_string();
             }
         }
@@ -9045,6 +9075,34 @@ mod tests {
             options: FilesystemOptions::default(),
             last_mount_error: None,
         }
+    }
+
+    #[test]
+    fn unregistered_filesystem_adopts_its_label_only_when_unambiguous() {
+        let state = HashMap::from([(
+            "first".to_string(),
+            FsMountOptions {
+                uuid: Some("aaaaaaaa-main".to_string()),
+                ..Default::default()
+            },
+        )]);
+        let mounted = vec!["tank".to_string()];
+        let labels: Vec<String> = ["oldpool", "first", "tank", "twin", "twin", "my\\ pool", ""]
+            .map(String::from)
+            .to_vec();
+
+        assert_eq!(
+            adoptable_label("oldpool", &labels, &state, &mounted).as_deref(),
+            Some("oldpool")
+        );
+        assert_eq!(adoptable_label("first", &labels, &state, &mounted), None); // registered name
+        assert_eq!(adoptable_label("tank", &labels, &state, &mounted), None); // mounted name
+        assert_eq!(adoptable_label("twin", &labels, &state, &mounted), None); // two pools share it
+        assert_eq!(
+            adoptable_label("my\\ pool", &labels, &state, &mounted),
+            None
+        ); // invalid name
+        assert_eq!(adoptable_label("", &labels, &state, &mounted), None);
     }
 
     #[test]
